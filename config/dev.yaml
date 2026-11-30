@@ -1,6 +1,10 @@
 instance_id: dev-pipeline
 database_url: postgres://invisiscan:invisiscan@127.0.0.1:54329/invisiscan_a?sslmode=disable
 perception_target: 127.0.0.1:50051
+# 送推理的最大帧率。采集和录像保持 25 fps，只是在进感知服务前限到 8 fps，
+# 因为单 GPU 扛不住 25 fps 的整条链路。
+perception_max_fps: 8
+# 单条 gRPC 消息上限。1440×2560×3 的 BGR 帧约 11 MB，16 MB 是给它留的余量。
 max_message_bytes: 16777216
 startup_timeout: 10s
 mock_camera_id: 1

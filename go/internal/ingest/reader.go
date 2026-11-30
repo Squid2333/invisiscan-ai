@@ -21,18 +21,6 @@ import (
 // 免得内存一直涨。
 const pendingFrameLimit = 128
 
-// Frame 是交给调用方的一帧：一张图，加上“这帧是几点”、这帧的包序号等元信息。
-type Frame struct {
-	Time         time.Time   // 媒体时间，后面写库、算事件起止都用这个
-	ReceivedAt   time.Time   // 本机真正收到这一帧最后一个包的时间，只用来算偏差
-	ClockSource  ClockSource // 这个 Time 是 RTCP 对出来的，还是本机凑的
-	RTPSequence  uint16      // 本帧最后一个 RTP 包的序号，排查丢包用
-	RTPTimestamp uint32      // 本帧的 RTP 时间戳，和 Time 是一一对应的
-	Width        int
-	Height       int
-	BGR          []byte // 按行紧密排列的 BGR24 像素，每次都是新分配的，调用方可以放心持有
-}
-
 // Options 两个超时/间隔参数，命令行能改，测试里也会调小。
 type Options struct {
 	SenderReportTimeout time.Duration // 多久没收到 SR 就回退成本机时间
@@ -64,7 +52,9 @@ func Run(ctx context.Context, url string, options Options, logger *slog.Logger, 
 
 	var lastTime time.Time
 	var lastSource ClockSource
+	var sessionID uint64
 	for ctx.Err() == nil {
+		sessionID++
 		err := readSession(ctx, u, options.SenderReportTimeout, logger, func(frame Frame) {
 			if frame.ClockSource != lastSource {
 				switch {
@@ -75,6 +65,7 @@ func Run(ctx context.Context, url string, options Options, logger *slog.Logger, 
 				}
 				lastSource = frame.ClockSource
 			}
+			frame.SessionID = sessionID
 			consume(frame)
 		}, &lastTime)
 		if ctx.Err() != nil {

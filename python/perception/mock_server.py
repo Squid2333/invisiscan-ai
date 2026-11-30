@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from concurrent import futures
 
 import grpc
@@ -39,6 +40,11 @@ def mock_detections(seq: int, width: int, height: int):
 
 
 class MockPerceptionService(perception_pb2_grpc.PerceptionServiceServicer):
+    def __init__(self, delay_ms: int = 0):
+        # delay_ms 用来假装“推理很慢”：拉流那边靠它制造忙时场景，
+        # 验证调度器是不是真的在覆盖旧帧，而不是偷偷排队。
+        self.delay_ms = delay_ms
+
     def Perceive(self, request_iterator, context):
         effective = None
         for request in request_iterator:
@@ -81,10 +87,21 @@ class MockPerceptionService(perception_pb2_grpc.PerceptionServiceServicer):
                         "send SessionConfig before frames",
                     )
                 frame = request.frame
+                width, height = frame.image.width, frame.image.height
+                # 先校验帧本身：编码必须是 BGR24，尺寸和字节数必须自洽。
+                # 不校验的话，后面按 width*height 算推理尺寸会算出怪数，报错更难查。
+                if (
+                    frame.image.encoding != common_pb2.Image.ENCODING_RAW_BGR24
+                    or width <= 0
+                    or height <= 0
+                    or len(frame.image.data) != width * height * 3
+                ):
+                    context.abort(grpc.StatusCode.INVALID_ARGUMENT, "invalid BGR24 frame")
+                if self.delay_ms:
+                    time.sleep(self.delay_ms / 1000)
                 timestamp = Timestamp()
                 if frame.HasField("frame_time"):
                     timestamp.CopyFrom(frame.frame_time)
-                width, height = frame.image.width, frame.image.height
                 scale = min(1.0, effective.max_side / max(width, height))
                 infer_width = max(1, round(width * scale))
                 infer_height = max(1, round(height * scale))
@@ -98,7 +115,7 @@ class MockPerceptionService(perception_pb2_grpc.PerceptionServiceServicer):
                         gmc_warp=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                         depth_gate=2.5,
                         roi_depth_valid=False,
-                        timings=common_pb2.Timings(total_ms=0),
+                        timings=common_pb2.Timings(total_ms=self.delay_ms),
                     )
                 )
             else:
@@ -119,8 +136,13 @@ class MockPerceptionService(perception_pb2_grpc.PerceptionServiceServicer):
         )
 
 
+# serve 从环境变量读四样东西：消息上限、假推理延迟、TCP 地址、Unix socket 路径。
 def serve() -> None:
     max_message_bytes = int(os.environ.get("GRPC_MAX_MESSAGE_BYTES", "16777216"))
+    delay_ms = int(os.environ.get("INVISISCAN_PERCEPTION_MOCK_DELAY_MS", "0"))
+    # 负数会让后面的 sleep 直接抛异常，不如启动时就报清楚。
+    if delay_ms < 0:
+        raise ValueError("INVISISCAN_PERCEPTION_MOCK_DELAY_MS must be nonnegative")
     server = grpc.server(
         futures.ThreadPoolExecutor(max_workers=4),
         options=[
@@ -129,11 +151,17 @@ def serve() -> None:
         ],
     )
     perception_pb2_grpc.add_PerceptionServiceServicer_to_server(
-        MockPerceptionService(), server
+        MockPerceptionService(delay_ms), server
     )
     address = os.environ.get("INVISISCAN_PERCEPTION_LISTEN", "127.0.0.1:50051")
-    if server.add_insecure_port(address) == 0:
-        raise RuntimeError(f"could not bind PerceptionService to {address}")
+    socket_path = os.environ.get("INVISISCAN_PERCEPTION_SOCKET", "")
+    if not address and not socket_path:
+        raise ValueError("PerceptionService needs a TCP address or a Unix socket")
+    # 三种组合都允许：只开 TCP、只开 Unix socket、两个都开。
+    # TCP 方便跨机调试，Unix socket 省掉一层网络栈、也不占端口。
+    for endpoint in (address, f"unix:{socket_path}" if socket_path else ""):
+        if endpoint and server.add_insecure_port(endpoint) == 0:
+            raise RuntimeError(f"could not bind PerceptionService to {endpoint}")
     server.start()
     server.wait_for_termination()
 

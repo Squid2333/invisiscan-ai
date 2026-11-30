@@ -77,7 +77,7 @@ Cloud server                                                                │ 
 **pipeline（Go，单进程多 goroutine）** 承担全部有状态逻辑：
 
 - *ingest*：用 `gortsplib`（MediaMTX 作者维护的 Go RTSP 库）拉流，按 RTP 时间戳和 RTCP SR 换算每帧墙钟时间（见第 4 节）。H.264 解码走 cgo 绑定的 libavcodec，这也是 gortsplib 官方示例的做法；想规避 cgo 时退化为 `ffmpeg -f rawvideo` 子进程，帧时间仍由 gortsplib 侧确定，两路按 PTS 对齐。
-- *schedule*：拉流和解码保留 25 fps。Go 在送入感知服务前按帧时间取帧，上限由 `perception_max_fps` 配置，默认 8 fps，每约 125 ms 取单槽里的最新可用帧并保留原始时间戳。推理忙时后到帧覆盖旧帧，取帧与覆盖数量计入指标。上限根据整条感知链路的实测吞吐和延迟校准。
+- *schedule*：拉流和解码保留 25 fps。Go 按本机单调时钟限制发送节拍，上限由 `perception_max_fps` 配置，默认 8 fps。两次发送至少间隔 125 ms，发送时从单槽取最新帧并保留原始媒体时间。单流只有一个在途请求，等待感知结果时，新帧覆盖槽中的旧帧。RTSP 重连后重建感知会话，取帧与覆盖数量计入指标。上限根据整条感知链路的实测吞吐和延迟校准。
 - *perceive client*：把整帧 BGR 原图（1440×2560，约 11 MB）发给 Python 感知服务的流式会话，拿回过滤后的检测框、深度、外观特征和 GMC 仿射矩阵。缩放到长边 960 放在 Python 侧用 `cv2.resize(INTER_LINEAR)` 做，保证与旧链路逐像素一致；本机 gRPC 每秒约 90 MB，可以接受，gRPC 最大消息长度需调到 16 MB。gRPC 地址同时支持 TCP 和 Unix domain socket，由配置决定：Go 客户端写 `unix:///run/invisiscan/perception.sock` 或 `127.0.0.1:50051` 都可以，代码里不区分；Python 服务端调用两次 `add_insecure_port`，同时监听 socket 和 TCP 端口。默认部署走 socket，调试时用 TCP 地址（grpcurl、宿主机直接运行 Python 服务）。TCP 端口只监听 127.0.0.1 或 WireGuard 地址。
 - *track*：Go 移植的 BOTSORT（ultralytics 8.3.229 版本语义），只做纯数学部分：卡尔曼（`KalmanFilterXYWH`）、IoU、`fuse_score`、外观余弦距离、两阶段关联、`remove_duplicate_stracks`。依赖图像的两块（GMC 光流、ReID 特征提取）由 Python 算好随检测结果返回，Go 侧只应用矩阵和比特征。这样跟踪器的输入是纯数据，可以离线录制回放、做逐帧回归。
 - *event FSM*：事件进入/结束、轨迹确认（`min_track_frames`）、事件起止时间推导。

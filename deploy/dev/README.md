@@ -66,3 +66,34 @@ go run -tags libavcodec ./go/cmd/ingest -duration 40s -verbose
 此命令只读流。日志记录首个 RTCP Sender Report（SR）、后续间隔、解码尺寸、输出帧数和帧时间来源。首个 SR 前的帧只用于预热解码器。SR 缺失达到 30 秒时告警，并标记 `fallback_local`。连接断开后重新拉流，跳过早于或等于上一帧时间的画面。使用隔离流测试回退时，可用 `-sr-timeout 3s` 缩短等待。
 
 `rtcp_receive_delta_min_ms` 和 `rtcp_receive_delta_max_ms` 是拉流端收到帧末 RTP 包的本机时间减去 SR 换算时间。异机测量会混合两端时钟差、网络传输和媒体时间映射偏差；采集偏移验收需要在 A 上对照同源采集记录。
+
+## 真实流送入感知服务
+
+在仓库根目录启动 Python mock。下面的命令使用 uv 锁定的 Python 3.10 环境，在本机同时监听 TCP 和 Unix socket。Go 和 Python 使用 Unix socket 时需要能访问同一个套接字路径。
+
+```sh
+PYTHONPATH="$PWD/python/gen:$PWD/python" \
+INVISISCAN_PERCEPTION_SOCKET='/tmp/invisiscan-perception.sock' \
+uv run --project python/perception --frozen python -m perception.mock_server
+```
+
+另开终端运行拉流与感知测量。开发配置的 TCP 地址为 `127.0.0.1:50051`。使用 Unix socket 时，将目标换成 `unix:///tmp/invisiscan-perception.sock`。
+
+```sh
+INVISISCAN_RTSP_URL='rtsp://<主机 A 地址>:8554/live-raw' \
+INVISISCAN_PERCEPTION_TARGET='127.0.0.1:50051' \
+INVISISCAN_PERCEPTION_MAX_FPS=8 \
+go run -tags libavcodec ./go/cmd/pipeline -live -duration 30s
+```
+
+`-live` 只拉流、选帧和请求感知服务。发送以本机单调时钟限速，`frame_time` 保留媒体时间。`frame_seq` 按交给调度器的帧递增，被覆盖的帧会留下跳号。结束日志记录解码、覆盖、取帧和响应数量。等式为 `decoded = overwritten + selected + pending`，其中 `pending` 为真时按 1 帧计。运行到时限时，最后一个在途请求可能尚未收到响应。
+
+在 mock 启动命令前加 `INVISISCAN_PERCEPTION_MOCK_DELAY_MS=250` 可测慢响应。查看 `dispatch_fps`、`slot_wait_mean_ms` 和 `rpc_mean_ms`，分别表示发送帧率、从帧进入单槽到发送的平均时间，以及单次请求发出至收到响应的平均时间。
+
+用无人工延迟的 mock 测两个端点的 16 MiB 消息上限。1440×2560 BGR24 的像素数据为 11,059,200 字节，消息上限还包含 Protobuf 元数据。
+
+```sh
+INVISISCAN_TEST_PERCEPTION_TARGET='127.0.0.1:50051' \
+INVISISCAN_TEST_PERCEPTION_SOCKET='/tmp/invisiscan-perception.sock' \
+go test ./go/internal/pipeline -run '^TestPythonPerceptionTransports$' -count=1 -v
+```

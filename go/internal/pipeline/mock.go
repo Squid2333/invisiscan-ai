@@ -11,11 +11,13 @@ import (
 	"github.com/Squid2333/invisiscan-ai/go/internal/config"
 	"github.com/Squid2333/invisiscan-ai/go/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // mock.go 是阶段四的回放驱动：假帧源、确定性跟踪桩，以及把两者接进事件 FSM 的循环。
+//
+// 建流、发帧这些通用函数在阶段 3.5 挪到了 perception.go（openPerception / perceiveFrame），
+// 由 mock 回放和真实拉流共用，这个文件只剩“假帧从哪来”和“回放怎么循环”。
 
 // 回放参数：帧数、节奏和跟踪桩阈值，与 python/perception/mock_server.py 的脚本一一对应。
 const (
@@ -180,43 +182,4 @@ func RunMock(ctx, startup context.Context, cfg config.Config, pool *pgxpool.Pool
 	}
 	logger.Info("mock replay stopped", "frames", processed)
 	return nil
-}
-
-// openPerception 用 WaitForReady 建流，给容器留出接受连接的时间；随后发送服务端要求
-// 先到的 SessionConfig，收到 SessionReady 才算建流成功。
-func openPerception(ctx context.Context, client invisiscanv1.PerceptionServiceClient, streamID string) (invisiscanv1.PerceptionService_PerceiveClient, error) {
-	stream, err := client.Perceive(ctx, grpc.WaitForReady(true))
-	if err != nil {
-		return nil, fmt.Errorf("open perception stream: %w", err)
-	}
-	if err := stream.Send(&invisiscanv1.PerceiveRequest{Payload: &invisiscanv1.PerceiveRequest_Config{
-		Config: &invisiscanv1.SessionConfig{StreamId: streamID},
-	}}); err != nil {
-		return nil, fmt.Errorf("send perception config: %w", err)
-	}
-	response, err := stream.Recv()
-	if err != nil {
-		return nil, fmt.Errorf("receive perception ready: %w", err)
-	}
-	if response.GetReady() == nil {
-		return nil, fmt.Errorf("first perception response was not SessionReady")
-	}
-	return stream, nil
-}
-
-// perceiveFrame 发一帧并取回结果。回包的 frame_seq 或 frame_time 与请求不一致说明流已
-// 错位，这里按协议错误处理，不做容忍。
-func perceiveFrame(stream invisiscanv1.PerceptionService_PerceiveClient, frame *invisiscanv1.FrameRequest) (*invisiscanv1.FrameResult, error) {
-	if err := stream.Send(&invisiscanv1.PerceiveRequest{Payload: &invisiscanv1.PerceiveRequest_Frame{Frame: frame}}); err != nil {
-		return nil, fmt.Errorf("send frame %d: %w", frame.FrameSeq, err)
-	}
-	response, err := stream.Recv()
-	if err != nil {
-		return nil, fmt.Errorf("receive frame %d: %w", frame.FrameSeq, err)
-	}
-	result := response.GetResult()
-	if result == nil || result.FrameSeq != frame.FrameSeq || !result.FrameTime.AsTime().Equal(frame.FrameTime.AsTime()) {
-		return nil, fmt.Errorf("unexpected perception response for frame %d", frame.FrameSeq)
-	}
-	return result, nil
 }
