@@ -75,7 +75,19 @@
    | TCP | 4 fps | 3.97 fps | 42.5 MiB/s | 13.3 ms | 33.3 / 118.1 ms | 308 |
 
    两种传输均成功收发 1440×2560 BGR24 和接近 16 MiB 的帧，超过 16 MiB 的请求均返回 `ResourceExhausted`。自动测试验证慢响应期间覆盖旧帧、最小发送间隔、帧序号跳号、原始时间戳以及重连后重建会话。复现步骤见[本地开发环境](../deploy/dev/README.md#真实流送入感知服务)。真实模型吞吐和单 GPU 路数待第 2.4 步接入模型后实测。
-4. **移植感知链路。** 锁定 Python 环境和权重哈希，按旧链路顺序实现缩放、VideoDepthAnything 时序窗口、YOLO26m-seg、ROI 深度门限、深度过滤、depth-aware NMS、每框深度、检测模型 ReID 特征、`sparseOptFlow` GMC。每个中间量都能写入离线对比结果，不改变算法阈值。
+4. **移植感知链路。** 深度估计和人体检测分别部署为 `DepthService` 和 `PersonDetectionService`，各有进程、地址、依赖锁和权重配置。先定义两个双向流 RPC 的契约，再按以下步骤接入。Go 逐帧编排两条流，并负责 BOTSORT 的卡尔曼预测、关联和轨迹管理。沿用旧阈值和帧内计算顺序，按帧号导出各步中间结果供 2.5 比较。现有 `Perceive` 用于 2.3 的 mock 和传输基线。
+
+   - **2.4.1 锁定 VDA 的环境和权重。** 为 `DepthService` 建立独立的 Python 3.10 + uv 环境。参考本地 Conda `videoDepthAnything` 的 torch 2.1.1+cu121、torchvision 0.16.1+cu121 和 xformers 0.0.23，从 VDA 逐帧推理入口裁剪依赖。视频读取和导出工具按实际调用决定是否纳入。记录 `video_depth_anything_vits.pth` 的 SHA-256，从外部目录挂载并在加载前校验。用锁文件重建环境，在 A 上跑通一段连续帧推理并验证 xformers CUDA 算子。[VDA 上游依赖](https://github.com/DepthAnything/Video-Depth-Anything/blob/main/requirements.txt)
+
+     **状态（2026-11-30）。** 已生成独立锁文件，旧权重的 SHA-256 与官方发布一致。用锁文件新建 Python 3.10 环境，CPU 和开发机 RTX 4060 Ti（驱动 `580.178.04`）分别跑通三张连续合成帧，全部返回 `960×540` 的有限 `float32` 深度。开发机在沙箱外复测通过 xformers CUDA 算子，沙箱内无法访问 NVIDIA 设备。试跑有可选 Triton 优化未启用的提示。主机 A 的部署复测待完成。运行方式见 [VDA 推理环境](../python/depth_estimation/README.md)。
+   - **2.4.2 移植图像预处理。** 将 Go 发来的 BGR24 原图按旧代码用 `INTER_LINEAR` 缩放，默认长边上限 960，缩放尺寸用 `int()` 截断。按各模块需要提供对应的颜色格式，并保留原图到推理图的坐标比例。验收时用固定输入比较缩放尺寸和像素。
+   - **2.4.3 接入流式 VideoDepthAnything。** 移植逐帧推理和时序窗口，默认输入尺寸 384，导出与推理图对齐的深度图。用同一张预热帧和相同的两次 VDA 预热对齐旧链路。验收时用短帧序列检查深度图尺寸、缓存推进和重置后的首帧行为。
+   - **2.4.4 锁定人体检测环境和权重，接入 YOLO26m-seg。** 为 `PersonDetectionService` 建立独立的 Python 3.10 + uv 环境，安装 Ultralytics 声明的运行依赖。参考本地 Conda 的 Ultralytics 8.4.37，以仓库旧链路的 8.3.229 为回归基线，在 A 上用实际 `yolo26m-seg.pt` 验证加载和分割，记录生成旧链路对照结果时用的版本。记录该权重的 SHA-256，从外部目录挂载并在加载前校验。用锁文件重建环境后，沿用旧版人体类别、置信度和 IoU 参数，用空画面和多人画面检查输出框、分数和掩码的对应关系。[Ultralytics 8.3.229 依赖](https://github.com/ultralytics/ultralytics/blob/v8.3.229/pyproject.toml#L57-L72)
+   - **2.4.5 移植深度门限和过滤。** 检测服务接收 Go 转交的推理图和对齐深度图，按旧逻辑计算 ROI 深度门限，再为候选框按掩码计算 IQR 深度中位数，缺掩码时用框内深度，然后做深度过滤和 depth-aware NMS。验收时检查 ROI 回退、无有效深度的候选框以及最终保留框的顺序和深度。
+   - **2.4.6 提取检测模型 ReID 特征。** 复用旧 BOTSORT 通过检测模型提取外观特征的方式，保留旧版参与提取的检测范围及顺序。验收时核对特征维度、与检测框的对应关系以及传给 Go 的归一化前特征。
+   - **2.4.7 移植 `sparseOptFlow` GMC。** 每帧更新光流状态，将保留框中分数至少为 `0.1` 的框作为前景，返回上一帧到当前帧的 2×3 仿射矩阵。验收时检查正常运动的估计结果，以及首帧和估计失败时返回的单位矩阵。
+   - **2.4.8 接入两个实时服务并试跑。** Go 按帧号配对两条流的回包，保留原始时间戳，并等本帧完成后再取最新帧。VDA 窗口仅存于深度流，ROI 和光流历史仅存于检测流。任一实时流断开时一起重建，保证两个阶段从同一帧重新开始。验收时独立替换其中一个服务的进程和端点，确认另一个服务沿用原部署，再测量新增图像与深度传输的开销、推理延迟、实际帧率、覆盖帧数及单 GPU 路数。
+
 5. **建立同帧回归。** 使用同一段原始录像分别喂给旧链路和新服务，按输入帧编号而不是处理完成时间配对；分别比较缩放尺寸、检测框与顺序、分数、深度门限、过滤后框、ReID 特征和 GMC。记录 GPU/库版本和浮点误差，先定位第一处差异，再看最终输出。测试空画面、多人、遮挡、ROI 无有效深度和流断开重连。
 6. **接入真实站点网络。** 在 A 与云端建立由 A 主动连接的 WireGuard 隧道，验证 PostgreSQL 双向订阅能在实际网络下初始同步、断线重连和继续追赶；A 的时钟同步与隧道端口限制按 `IMPLEMENTATION_PLAN.md` 第 4 节检查。
 
@@ -102,8 +114,8 @@
 **目标：** 完成“轨迹结束 → 分类 → 分割 → 人脸识别/陌生人注册”，并能安全重试。
 
 1. **接通任务认领。** `tracks` 上按 `next_attempt_at`、`locked_until` 做 `SKIP LOCKED` 租约，channel 只负责唤醒；任务失败按约定退避，到上限进入 `failed`。先验证同一轨迹由两个 worker 竞争、租约过期重领和进程重启续做。
-2. **移植分类与分割。** PerceptionService 增加 LSTM `ClassifyTrajectory` 与 yolo11m-seg `SegmentBodies`；从 `track_points` 重建旧 txt 的坐标和深度语义，按旧阈值处理少于 5 点、预处理不足 15 步和低于 0.3 的结果。全部类别都做分割；图像按稳定对象键写入，状态推进在产物完成之后。
-3. **构建 FaceService 与底库计算。** 锁定独立 Python/torch 环境，接通 MTCNN、AdaFace、DSL-FIQA；A 轮询新模板并写 `face_embeddings`，失败记录原因和次数。按 `DATA_MODEL.md` 的脚本流程迁移旧 `pictures` BLOB，先做小样本核验，再执行可重复的正式导入。
+2. **移植分类与分割。** 分别启动 LSTM `TrajectoryClassificationService` 和 yolo11m-seg `BodySegmentationService`。从 `track_points` 重建旧 txt 的坐标和深度语义，按旧阈值处理少于 5 点、预处理不足 15 步和低于 0.3 的结果。全部类别都做分割；图像按稳定对象键写入，状态推进在产物完成之后。
+3. **拆分人脸服务与底库计算。** MTCNN 对齐、FaceXFormer + DSL-FIQA 质量评分和 AdaFace 特征分别部署为 `FaceAlignmentService`、`FaceQualityService`、`FaceEmbeddingService`。每个服务独立锁定依赖。参考本地 Conda `DSL-FIQA`（Python 3.7.16、torch 1.13.1+cu117、torchvision 0.14.1+cu117、facenet-pytorch 2.5.3），按各自推理入口裁剪依赖，质量服务保留实际用到的 `einops`、`pyhocon` 和仓库自带的 timm 代码。换特征模型时按模型标识重算底库模板，再切换线上识别。A 轮询新模板并写 `face_embeddings`，失败记录原因和次数。按 `DATA_MODEL.md` 的脚本流程迁移旧 `pictures` BLOB。[AdaFace 推理入口](https://github.com/mk-minchul/AdaFace/blob/master/inference.py) · [DSL-FIQA 上游依赖](https://github.com/DSL-FIQA/DSL-FIQA/blob/main/requirements.txt)
 4. **实现识别判定。** Go 按旧 `compute_user` 规则对所有 ready 模板打分；按 `0.35`/`0.349` 两轮阈值、质量优选与 `0.15` 入库下限决定 matched、enrolled、unmatched 或 no_face。自动注册 subject/template/embedding、识别日志和领域事件在一个事务中写入；靠唯一约束保证重试不重复注册。Fay 通知不在本阶段实现。
 5. **回放与故障测试。** 用已有轨迹目录和旧识别记录回放，分类、人脸对齐、特征、得分、最终身份分别比；包含没有人脸、提特征失败、低质量陌生人、多个模板和身份合并/停用。对分割写完、状态更新前和注册事务提交前后分别中断，检查重放结果。
 
@@ -117,7 +129,7 @@
 
 1. **登记与校验录像。** MediaMTX 完成切片时调用本机 `POST /internal/recordings`，校验 token、路径和时长，按对象键幂等登记；启动时扫描录制目录补登漏掉的切片。对照实际文件核对起止时间、大小和删除时间；4 天过期后元数据保留且能显示不可回放。
 2. **完成图片交付。** 非 `discarded` 轨迹按时间等分选最多 10 张 body 图，压缩至长边 512、质量 75 上传 S3，成功后写 `preview_key`/`uploaded_at`；自动注册的模板原图也上传。断网时保留待上传任务，重连补发；云端只展示上传成功的图。
-3. **补齐部署与观测。** `docker-compose`/systemd 拉起本地 PostgreSQL、MediaMTX、pipeline、两个 Python 服务、Vector 和 Prometheus；加入健康检查、GPU/模型权重校验、结构化日志、心跳、领域事件和指标。指标至少覆盖帧率、丢帧、SR 缺失、推理延迟、任务积压/失败、识别命中、磁盘、复制延迟与复制槽 WAL。
+3. **补齐部署与观测。** `docker-compose`/systemd 拉起本地 PostgreSQL、MediaMTX、pipeline、各独立 Python 算法服务、Vector 和 Prometheus；加入健康检查、GPU/模型权重校验、结构化日志、心跳、领域事件和指标。指标至少覆盖帧率、丢帧、SR 缺失、推理延迟、任务积压/失败、识别命中、磁盘、复制延迟与复制槽 WAL。
 4. **验收网络与保留策略。** WireGuard 仅在隧道地址暴露复制和回放端口；invisiscan-main 经隧道代理 HLS/playback，并按云端 `recordings` 与 `events` 查回放时间段。模拟断网和重连，检查业务仍写 A 本地库、复制自动追赶、上传和 Vector 缓冲补发；按实测 WAL/日志日增长量设置 5 天容量，检查告警。云端恢复演练及 A 重建按 `IMPLEMENTATION_PLAN.md` 第 5 节执行。
 5. **交付运行手册。** 记录启动/升级顺序、双站点先扩展后收缩迁移、恢复订阅、确认录像过期、重试失败轨迹、查看本地指标与磁盘清理的操作。`ops_commands` 只定后续表契约，不在此阶段实现执行器。
 

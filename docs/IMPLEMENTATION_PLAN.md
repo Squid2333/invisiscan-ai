@@ -18,7 +18,7 @@ docs 的隐含前提是"单台主机、数据库在本机"。现在业务数据�
 
 ## 1. 沿用的 docs 决策
 
-以下决策直接沿用，实现时以 docs 为准：帧时间走 RTCP SR 而不是像素 OCR（ARCHITECTURE §4）；事件与轨迹状态机落库、启动时 reconcile（§5）；`recognition_logs UNIQUE (track_id, modality)` 加条件更新实现幂等（§5）；对象键不携带语义、`BlobStore` 抽象（§6）；Go 承担全部有状态逻辑、Python 只做推理（§3）；PerceptionService 与 FaceService 按依赖环境拆分（§3）；识别打分沿用 `compute_user` 口径、Go 内存矩阵乘（§7）；ReID 只留契约（§8）；阶段一到阶段六的顺序与验收方式（§10）。
+以下决策直接沿用，实现时以 docs 为准：帧时间走 RTCP SR 而不是像素 OCR（ARCHITECTURE §4）；事件与轨迹状态机落库、启动时 reconcile（§5）；`recognition_logs UNIQUE (track_id, modality)` 加条件更新实现幂等（§5）；对象键不携带语义、`BlobStore` 抽象（§6）；Go 负责调用编排和业务状态；Python 算法按 gRPC 服务独立部署，推理的跨帧状态限于实时 RPC 会话（§3）；识别打分沿用 `compute_user` 口径、Go 内存矩阵乘（§7）；ReID 只留契约（§8）；阶段一到阶段六的顺序与验收方式（§10）。
 
 有一处 docs 结论按新拓扑重新评估：ARCHITECTURE §3 认为"不再需要 Redis"。在 A 上这个结论仍然成立，因为 post-track 任务状态必须和轨迹状态在同一个事务里更新，用 A 本地的 PostgreSQL 做任务队列最简单。但云端有适合用 Redis 的场景，见 4.9 节。
 
@@ -47,7 +47,7 @@ docs 已经定下语言和中间件，这里补到库和工具一级。版本策
 | 部署 | A：docker compose，由 systemd 托管 | 云端的部署归 invisiscan-main 项目 |
 | CI | GitHub Actions | golangci-lint、ruff、mypy、`go test`（testcontainers 起真实 Postgres，含一个双库复制的集成测试）、pytest、buf、镜像扫描 |
 
-有一处 docs 的依据需要更正：ARCHITECTURE §3 拆分两个 Python 服务的理由是 AdaFace 要求 `torch<=1.13.1`，但 `legacy/AdaFace-master/requirements-runtime.txt` 对 torch 没有版本约束。建议仍然保持拆分，理由换成：FaceService 无状态、可以单独扩副本，人脸模型也可以单独升级。FaceService 的锁文件必须写死 torch 版本。
+算法服务各自锁定所需的 Python、PyTorch 和 CUDA 构建。部署由主机 A 的同一份 Compose 管理，Go 按服务配置独立地址，替换算法时可指向自建环境中的兼容服务。
 
 ## 3. 主机 A 内部：对现有设计的修改
 
@@ -63,13 +63,9 @@ DATA_MODEL "恢复未处理轨迹" 的 reconcile SQL 是全表操作。现在 A 
 
 ### 3.3 帧传输
 
-pipeline 和 PerceptionService 都在 A 上。gRPC 同时支持 TCP 和 Unix domain socket，由配置里的地址决定走哪种：
-- **Go 客户端：** gRPC-Go 原生支持两种地址写法，`unix:///run/invisiscan/perception.sock` 和 `127.0.0.1:50051`，代码里不需要区分。
-- **Python 服务端：** 同一个服务可以同时调用两次 `add_insecure_port`，一次监听 `unix:/run/invisiscan/perception.sock`，一次监听 TCP 端口，两种连接同时可用。
+Go、深度服务和人体检测服务都在 A 上。Go 把原始帧发给深度服务，再把缩放后的 BGR 图和同帧深度图转交检测服务，两个 RPC 各有独立地址。部署默认走 Unix socket，调试可以用 TCP。TCP 只监听本机或受限内网。以 2.3 的单服务传输结果为基线，2.4 单独测量新增图像和深度传输的开销，并记录两个模型进程的 GPU 占用。
 
-默认部署走 socket，省掉 TCP 开销；测试时改成 TCP 地址，就可以用 grpcurl 调试、在宿主机直接运行 Python 服务，或者让另一台开发机连过来。TCP 端口只监听 127.0.0.1 或 WireGuard 地址，不在公网开放。阶段二测吞吐时两种方式都测一遍，记录每路相机的帧延迟差异。
-
-以后如果加第二台算力主机，每台主机各跑一套 pipeline + PerceptionService，不跨机器传原始帧（每路约 90 MB/s）。
+以后增加算力主机时，各主机就地运行其负责相机的 Go pipeline 和实时算法服务，原始 BGR 帧在本机传输。
 
 ### 3.4 识别底库
 

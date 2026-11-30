@@ -74,22 +74,29 @@ Cloud server                                                                │ 
 
 存储量需要提前算：旧归档是 720×1280、1 Mbps，30 天约 324 GB；新链路直接录推流原码流（1440×2560），码率按 4 Mbps 算每天约 43 GB，4 天约 173 GB。实际码率在阶段二实测后再核算。如果磁盘不够，要么降低推流码率（推理侧会把画面缩到长边 960，降码率对检测影响有限，但要在阶段二实测），要么缩短保留期。
 
-**pipeline（Go，单进程多 goroutine）** 承担全部有状态逻辑：
+**pipeline（Go，单进程多 goroutine）** 负责调用编排、跟踪和业务状态。
 
 - *ingest*：用 `gortsplib`（MediaMTX 作者维护的 Go RTSP 库）拉流，按 RTP 时间戳和 RTCP SR 换算每帧墙钟时间（见第 4 节）。H.264 解码走 cgo 绑定的 libavcodec，这也是 gortsplib 官方示例的做法；想规避 cgo 时退化为 `ffmpeg -f rawvideo` 子进程，帧时间仍由 gortsplib 侧确定，两路按 PTS 对齐。
 - *schedule*：拉流和解码保留 25 fps。Go 按本机单调时钟限制发送节拍，上限由 `perception_max_fps` 配置，默认 8 fps。两次发送至少间隔 125 ms，发送时从单槽取最新帧并保留原始媒体时间。单流只有一个在途请求，等待感知结果时，新帧覆盖槽中的旧帧。RTSP 重连后重建感知会话，取帧与覆盖数量计入指标。上限根据整条感知链路的实测吞吐和延迟校准。
-- *perceive client*：把整帧 BGR 原图（1440×2560，约 11 MB）发给 Python 感知服务的流式会话，拿回过滤后的检测框、深度、外观特征和 GMC 仿射矩阵。缩放到长边 960 放在 Python 侧用 `cv2.resize(INTER_LINEAR)` 做，保证与旧链路逐像素一致；本机 gRPC 每秒约 90 MB，可以接受，gRPC 最大消息长度需调到 16 MB。gRPC 地址同时支持 TCP 和 Unix domain socket，由配置决定：Go 客户端写 `unix:///run/invisiscan/perception.sock` 或 `127.0.0.1:50051` 都可以，代码里不区分；Python 服务端调用两次 `add_insecure_port`，同时监听 socket 和 TCP 端口。默认部署走 socket，调试时用 TCP 地址（grpcurl、宿主机直接运行 Python 服务）。TCP 端口只监听 127.0.0.1 或 WireGuard 地址。
+- *infer clients*：Go 将原始 BGR 帧送到深度服务，再把同一帧的推理图和深度图交给人体检测服务。每路相机同一时刻只处理一帧，原始时间戳由 Go 保留。每个服务的地址独立配置，支持 Unix socket 和 TCP。原始帧沿用 16 MiB 的消息上限，其他 RPC 按输入输出大小验证上限。
 - *track*：Go 移植的 BOTSORT（ultralytics 8.3.229 版本语义），只做纯数学部分：卡尔曼（`KalmanFilterXYWH`）、IoU、`fuse_score`、外观余弦距离、两阶段关联、`remove_duplicate_stracks`。依赖图像的两块（GMC 光流、ReID 特征提取）由 Python 算好随检测结果返回，Go 侧只应用矩阵和比特征。这样跟踪器的输入是纯数据，可以离线录制回放、做逐帧回归。
 - *event FSM*：事件进入/结束、轨迹确认（`min_track_frames`）、事件起止时间推导。
 - *persist*：轨迹点批量写 A 本地库、事件与轨迹状态落库、人体裁剪图（从原分辨率帧上裁）JPEG 编码后写 BlobStore。质量取 95，与 `cv2.imwrite` 默认一致；Go 标准库编码器与 libjpeg 的输出不逐字节相同，下游分割和人脸对齐的结果可能有微小差异，阶段四回归时需要留意。
 - *post-track workers*：轨迹结束后的分类、分割、人脸识别编排，以及预览图的压缩上传。
 
-**infer（Python）** 拆成两个 gRPC 服务，每个服务一个容器，依赖用 uv 生成带哈希的锁文件。RGBDSort 锁定 `torch==2.1.1` + `ultralytics==8.3.229`。AdaFace 运行链路用的 `requirements-runtime.txt` 对 torch 没有版本约束（`torch<=1.13.1` 只出现在留作参考和训练环境的 `requirements.txt` 里），所以依赖冲突不是拆分的理由。仍然拆分，是因为 FaceService 无状态，可以单独扩副本，人脸模型也可以单独升级。FaceService 的锁文件必须写死 torch 版本。
+**infer（Python）** 按算法拆成七个可独立部署的 gRPC 服务，每个服务一个进程、一个地址、一套 Python 环境和权重。项目内置实现各自维护 uv 锁文件，由主机 A 的同一份 Compose 管理。自定义实现可以在自己的环境运行，只要符合该服务的 proto 和数据语义，就可通过 Go 的服务地址配置接入。
 
-- `PerceptionService`（依赖与 RGBDSort 一致）：一个双向流 `Perceive`，每路摄像头一个流。会话内保有 VideoDepthAnything 的时序窗口和 GMC 的上一帧，这两样本来就是按流有状态的，所以服务明确设计为"按流有状态、跨流无状态"。每帧返回：经 ROI 深度门限过滤和 depth-aware NMS 后的检测框（推理坐标系）、每框深度（IQR 中位数）、每框 ReID 特征、本帧 GMC 2×3 矩阵、ROI 深度门限值（调试用）。另外提供一元接口 `ClassifyTrajectory`（LSTM）和 `SegmentBodies`（yolo11m-seg，取面积最大的掩码，抠图后返回）。
-- `FaceService`（依赖与 AdaFace 一致）：`AlignFaces`（MTCNN）、`EmbedFaces`（AdaFace ir_50，返回 L2 归一化的 512 维特征）、`AssessQuality`（关键点 + DSL-FIQA）。全部无状态，可以多副本。
+| 服务 | RPC | 输入与输出 |
+| --- | --- | --- |
+| `DepthService` | `EstimateDepth`（双向流） | 原始 BGR24 → 用旧版 OpenCV 规则缩放的推理图、与之对齐的 VDA 深度图 |
+| `PersonDetectionService` | `DetectPeople`（双向流） | 推理图和同帧深度 → YOLO 人体框、分数、每框深度、外观特征、GMC 矩阵和 ROI 门限 |
+| `BodySegmentationService` | `SegmentBodies` | 人体裁剪图 → yolo11m-seg 最大人体掩码抠图 |
+| `FaceAlignmentService` | `AlignFaces` | 人体分割图 → MTCNN 定位并对齐的人脸 |
+| `TrajectoryClassificationService` | `ClassifyTrajectory` | 轨迹点 → LSTM 类别和置信度 |
+| `FaceQualityService` | `AssessQuality` | 人脸图 → FaceXFormer 关键点与 DSL-FIQA 质量结果 |
+| `FaceEmbeddingService` | `EmbedFaces` | 对齐人脸 → AdaFace 归一化特征，底库比对和识别判定由 Go 完成 |
 
-Go 侧 `TaskQueue`/客户端都按"一个摄像头流固定连一个 PerceptionService 副本"来路由。单路摄像头的部署里只有一个副本，这条约束不产生额外成本；它的作用是防止以后横向扩容时把同一路流打散到多个副本，静默降低深度精度。流断开重连时会话重建，前几帧深度窗口不完整，这与旧链路进程重启时的行为相同。
+2.4 接入深度和检测两项。检测服务保留当前跟踪输入所需的 ROI 门限、深度过滤、depth-aware NMS、检测模型外观特征和 `sparseOptFlow` GMC。VDA 窗口、上次有效 ROI 深度和光流历史各自随所属 RPC 释放。Go 为每路相机维持两条流，任一条断开时从同一个新帧重建两条流。阶段四接入其余五个一元服务。现有 `PerceptionService` 和 `FaceService` proto 是拆分前的契约，2.3 的 `Perceive` mock 继续用于已有回归。人体追踪由 Go 实现，轨迹结束的调用顺序见第 7 节。
 
 **PostgreSQL 16 + pgvector，A 本地库加云端主库。** A 本地运行一个 PostgreSQL，作为实时链路的状态库：pipeline、post-track worker、reconcile、相机锁、任务认领只访问这个本地库，延迟和可用性不受广域网影响。云端 PostgreSQL 是业务主库，invisiscan-main 只访问云端库。两边执行同一套迁移，用 PostgreSQL 原生逻辑复制同步，订阅端都通过 WireGuard 隧道连接发布端。A 没有公网 IP，隧道由 A 主动连接云服务器。每张表只有一个写入方（`subjects`、`face_templates` 两边都插入，但更新只归一方），见 `DATA_MODEL.md`"双库与写入方"和 `IMPLEMENTATION_PLAN.md` 4.2 节。
 
@@ -189,11 +196,11 @@ recordings/...                              MediaMTX 录制切片，路径由 re
 ```
 gortsplib frame (rtp_ts → frame_time, clock_source)
   → 最新帧槽（推理忙则覆盖，送入感知服务前限帧）
-  → Perceive stream: send FrameRequest(bgr 原图, frame_time)
-      Python: resize 长边 960 → VDA 深度 → ROI 分位数门限
-              → YOLO26m-seg(conf 0.05) → 深度过滤 + depth-aware NMS
-              → 每框 IQR 深度 → 每框 ReID 特征 → GMC 矩阵
-  ← FrameResult(detections[], gmc, gate)
+  → Depth.EstimateDepth(bgr 原图) → 推理图、对齐深度图
+  → PersonDetection.DetectPeople(推理图、深度图)
+      YOLO26m-seg → ROI 门限、每框 IQR 深度、深度过滤和 depth-aware NMS
+                 → 每框 ReID 特征和 GMC 矩阵
+  ← 按帧号核对检测结果、GMC 和门限
   → event FSM: 用 len(detections) 开 / 关事件
   → BOTSORT.Update(detections, gmc)  → 输出 activated 轨迹
   → for each output track:
@@ -213,20 +220,20 @@ gortsplib frame (rtp_ts → frame_time, clock_source)
 ```
 track ended
   → 读 track_points；点数 < 5 → status='discarded'，结束
-  → Perception.ClassifyTrajectory(points, frame_w, frame_h, norm 参数)
+  → TrajectoryClassification.ClassifyTrajectory(points, frame_w, frame_h, norm 参数)
         Python 内完成旧 preprocess_xywhd_lines：中心点归一化、深度 EMA、
         p1/p99 归一化、差分与裁剪；步数 < 15 或最大概率 < 0.3 → pass
-  → 所有类别: Perception.SegmentBodies(body 图) → 写 seg/（旧链路对 pass 也做）
+  → 所有类别: BodySegmentation.SegmentBodies(body 图) → 写 seg/（旧链路对 pass 也做）
   → UPDATE tracks SET category, probs, status = 
         indoor → 'classified' / outdoor → 'pending_reid' / pass → 'done'
     WHERE status = 'ended'
     （分割在状态推进之前做，崩溃重放时整段从分类重来，seg 图按 seq 覆盖写）
   → indoor:
-        Face.AlignFaces(seg 图)                → 对齐人脸，写 face/
+        FaceAlignment.AlignFaces(seg 图)       → 对齐人脸，写 face/
         没有任何人脸 → 写 decision='no_face' 的日志
-        Face.EmbedFaces(faces) → Q[n×512]
+        FaceEmbedding.EmbedFaces(faces) → Q[n×512]
         第一轮打分（见下）
-        score <= 0.35 → Face.AssessQuality(faces) → 取质量最高 1 张的重对齐图
+        score <= 0.35 → FaceQuality.AssessQuality(faces) → 取质量最高 1 张的重对齐图
                       → EmbedFaces → 第二轮打分
         仍 < 0.349   → 质量 >= 0.15 则注册 unknown subject + template
                       → decision = enrolled 或 unmatched
@@ -277,8 +284,9 @@ invisiscan-ai/
 │   └── IMPLEMENTATION_STAGES.md 分阶段实施、验收与待决问题
 ├── proto/invisiscan/v1/
 │   ├── common.proto             Image、BBox 等共享消息
-│   ├── perception.proto         PerceptionService（RGBDSort 环境）
-│   ├── face.proto               FaceService（AdaFace 环境）
+│   ├── perception.proto         拆分前的感知契约，用于既有开发回归
+│   ├── face.proto               拆分前的人脸契约
+│   ├── …                        七个独立服务的契约，按实施阶段添加
 │   └── reid.proto               ReIDService（预留）
 ├── gen/go/invisiscan/v1/        从 proto 生成的 Go 消息与客户端
 ├── go/
@@ -293,10 +301,9 @@ invisiscan-ai/
 │   ├── internal/blob/           BlobStore 接口 + 本地/对象存储实现
 │   └── internal/api/            基础设施端点：录制切片登记、健康检查、/metrics
 ├── python/
-│   ├── perception/              PerceptionService，uv 锁文件，依赖与 RGBDSort 一致
-│   │   └── mock_server.py        阶段一的固定响应开发服务
+│   ├── perception/              阶段一、二的 Perceive 开发 mock
+│   ├── …                        每个算法服务独立目录和 uv 锁文件
 │   ├── gen/invisiscan/v1/        从 proto 生成的 Python 消息与服务桩
-│   ├── face/                    FaceService，uv 锁文件，写死 torch 版本
 │   └── tools/                   旧库人脸底库迁移、跟踪回归录制脚本
 ├── legacy/                      旧链路代码，重构期间保持可运行
 │   ├── RGBDSort/                rtsp_server / RGBsort / track_comsumer
@@ -308,13 +315,13 @@ invisiscan-ai/
 ├── testdata/                    回归用录像与旧链路输出（不进 Git）
 ├── deploy/
 │   ├── dev/                      本地 PostgreSQL 双库与 Perception mock
-│   ├── docker-compose.yml       A 上的 postgres / mediamtx / perception / face / pipeline / vector / prometheus
+│   ├── docker-compose.yml       A 上的 postgres / mediamtx / pipeline / 算法服务 / vector / prometheus
 │   ├── mediamtx.yml             runOnInit 推流、record、segment hook
 │   └── wireguard/               A 侧 WireGuard 客户端配置模板（密钥不进仓库）
 └── Makefile                     proto 生成、构建、迁移、测试
 ```
 
-Go 与两个 Python 服务各自独立构建，唯一的共享契约是 `proto/`；`make proto-gen` 生成各侧代码，`make sqlc-gen` 从迁移和查询生成 Go 数据访问代码。旧项目里的模型代码（`video_depth_anything/`、`LSTM/`、`face_alignment/`、`DSLFIQA/`、`net.py`）原样复制进对应 Python 服务，只改导入路径和权重路径，不改算法。模型权重不进仓库，沿用旧项目的做法通过配置指向本地路径，并在 `docs/` 下保留权重清单。
+Go 和各 Python 服务独立构建，通过 `proto/` 共享契约。`make proto-gen` 生成各侧代码，`make sqlc-gen` 从迁移和查询生成 Go 数据访问代码。旧项目里的模型代码（`video_depth_anything/`、`LSTM/`、`face_alignment/`、`DSLFIQA/`、`net.py`）原样复制进对应 Python 服务，只改导入路径和权重路径。模型权重不进仓库，通过配置指向本地路径。
 
 invisiscan-ai 不对外提供业务接口。论文演示和前端需要的事件、轨迹、识别日志和回放查询由 invisiscan-main 提供，它读云端库，清单见 `ADMIN_API.md`。`internal/api` 只保留基础设施端点，全部只监听本机或 WireGuard 地址：`POST /internal/recordings`（MediaMTX 回调，只监听 127.0.0.1，校验共享 token）、`/healthz`、`/readyz`、`/metrics`。
 

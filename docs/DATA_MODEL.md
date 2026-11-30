@@ -214,7 +214,7 @@ ORDER BY r.started_at;
 
 ## 人脸底库迁移
 
-迁移脚本放在 `python/tools/migrate_faces.py`，在 A 上用 FaceService 的环境运行。必须在 A 上运行，因为 `face_embeddings` 只能由 A 写入；脚本写 A 本地库，`subjects`、`face_templates` 用 A 的奇数 ID，三张表都经逻辑复制同步到云端。脚本直接 import FaceService 内部的对齐和特征函数，保证迁移出的特征与线上识别用的是同一套代码、同一份权重（`adaface_ir50_ms1mv2.ckpt`）。脚本逻辑复刻旧 `load_faces`：
+迁移脚本放在 `python/tools/migrate_faces.py`，在 A 上运行，通过 `FaceAlignmentService` 和 `FaceEmbeddingService` 进行对齐和特征提取，与线上识别共用同一实现和模型权重（`adaface_ir50_ms1mv2.ckpt`）。A 是 `face_embeddings` 的唯一写入方。脚本写 A 本地库，`subjects`、`face_templates` 用 A 的奇数 ID，三张表都经逻辑复制同步到云端。脚本逻辑复刻旧 `load_faces`：
 
 1. 读取 `SELECT p.id, p.user_id, p.name, u.name, p.face_image, p.score FROM pictures p LEFT JOIN users u ON p.user_id = u.id`。旧代码用的就是这个连接，只是把 `COALESCE` 拆开，以便分别知道两个名字。
 2. 身份映射：`user_id` 非空的，每个 `users.id` 建一个 `kind = 'known'` 的 subject，`name = users.name`，`external_id = users.id`。`user_id` 为空的，每张图建一个 `kind = 'unknown'` 的 subject；`pictures.name` 形如 `陌生人<uuid>` 时，把其中的 uuid 作为 subject 的 `uuid`，`name` 置 NULL，这样旧日志里的陌生人名还能对回新 subject；其他名字原样保留，`kind` 仍为 `unknown`，留给人工确认。
