@@ -53,3 +53,16 @@ go test ./go/internal/pipeline -run '^TestMockRealtimePostgres$' -count=1 -v
 `go test ./go/internal/store` 默认跳过数据库测试；设置 `INVISISCAN_TEST_DSN`（A）和 `INVISISCAN_CLOUD_TEST_DSN` 可运行真实 PostgreSQL 数据层读写测试。另设置 `INVISISCAN_REPLICATION_TEST=1` 和 `INVISISCAN_A_TEST_DSN` 可运行双库写入方、奇偶 ID、`origin=none` 和断连追平测试。开发容器 DSN 分别为 `postgres://invisiscan:invisiscan@127.0.0.1:54329/invisiscan_a` 与 `postgres://invisiscan:invisiscan@127.0.0.1:54329/invisiscan_cloud`。
 
 站点复制只在全新开发数据库、且 pipeline 尚未写入业务数据前初始化一次。持久卷已初始化后，不能重复运行 `make dev-replication`；需要清空本地开发卷后重新初始化。
+
+## 真实 RTSP 拉流与帧时间
+
+真实流的测量入口使用 cgo 调用 FFmpeg 解码库。在 Ubuntu 或 Debian 安装 `pkg-config`、`gcc`、`libavcodec-dev`、`libavutil-dev` 和 `libswscale-dev`，从仓库根目录执行：
+
+```sh
+INVISISCAN_RTSP_URL='rtsp://<主机 A 地址>:8554/live-raw' \
+go run -tags libavcodec ./go/cmd/ingest -duration 40s -verbose
+```
+
+此命令只读流。日志记录首个 RTCP Sender Report（SR）、后续间隔、解码尺寸、输出帧数和帧时间来源。首个 SR 前的帧只用于预热解码器。SR 缺失达到 30 秒时告警，并标记 `fallback_local`。连接断开后重新拉流，跳过早于或等于上一帧时间的画面。使用隔离流测试回退时，可用 `-sr-timeout 3s` 缩短等待。
+
+`rtcp_receive_delta_min_ms` 和 `rtcp_receive_delta_max_ms` 是拉流端收到帧末 RTP 包的本机时间减去 SR 换算时间。异机测量会混合两端时钟差、网络传输和媒体时间映射偏差；采集偏移验收需要在 A 上对照同源采集记录。

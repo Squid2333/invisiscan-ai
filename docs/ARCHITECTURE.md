@@ -105,7 +105,7 @@ Go 侧 `TaskQueue`/客户端都按"一个摄像头流固定连一个 PerceptionS
 
 1. MediaMTX 保持默认 `useAbsoluteTimestamp: false`。这时它用自己收到帧时的系统时间作为该帧的绝对时间，并通过周期性 RTCP sender report（约每 10 秒一次）发给读端。Go 侧用 gortsplib 的 `PacketNTP` 按 `ref_ntp + (rtp_ts - ref_rtp) / 90000` 换算每帧时间。这个时间是"MediaMTX 接收时刻"，比旧链路烧屏的"采集时刻"晚一个编码加本机传输的延迟（ultrafast + zerolatency 下通常在 100 ms 量级，阶段二实测并写进文档）。旧链路的 OCR 时间只有秒级精度，所以新时间在精度上仍然更好，只是带一个固定的小偏移。
 2. 不开 `useAbsoluteTimestamp: true`。开启后时间来自发布端，而 ffmpeg 发布端不保证发出带墙钟的 SR，MediaMTX issue #5355 记录了开启后因收不到 SR 丢掉全部 RTP 包的情况。
-3. 拉流刚建立、第一个 SR 到达之前的帧没有绝对时间。处理方式是缓存这几秒内的 RTP 时间戳，SR 到达后统一回填再送入推理；为了简单也可以直接丢弃前 10 秒，启动时不会有人在画面里的概率很高。每帧记录 `clock_source`（`rtcp` / `fallback_local`），fallback 只用于 SR 长时间缺失的异常情况，并告警。
+3. 第一个 SR 到达前，只解码预热并丢弃尚无绝对时间的画面。SR 连续缺失达到 30 秒时告警，标记 `fallback_local`，用本机接收时间作为锚点并沿 RTP 帧间隔推算。收到新的 SR 后恢复使用 `rtcp`。每次重连重新等待该会话的 SR，早于或等于上一已输出帧时间的画面直接丢弃。
 4. 时间水印如果回放时仍需要，在 MediaMTX playback 的前端或回放播放器上叠加，不进推理链路。
 
 随之可以删掉的逻辑：`sort.py` 里的 `TIMESTAMP_*` 常量族与逐字符模板匹配解码、`frame_time_ocr_ok` 判定、`track_start_needs_backfill` 标记、`get_backfilled_track_start_time` 的秒级回退计算、`update_event_start_time` / `update_person_track_start_time` 这两个纯补偿性的写库路径。事件和轨迹的 `start_time` 一次写入即为最终值。
