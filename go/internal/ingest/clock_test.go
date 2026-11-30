@@ -5,6 +5,35 @@ import (
 	"time"
 )
 
+func TestDecodeNTP(t *testing.T) {
+	for _, reference := range []time.Time{
+		time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
+		time.Date(2036, 2, 7, 6, 28, 15, 0, time.UTC),
+		time.Date(2036, 2, 7, 6, 28, 17, 0, time.UTC),
+	} {
+		for _, delta := range []time.Duration{-500 * time.Millisecond, 500 * time.Millisecond, 1500 * time.Millisecond} {
+			want := reference.Add(delta)
+			seconds := uint64(uint32(want.Unix() + 2_208_988_800))
+			// 这些用例均为整秒加半秒，线上 NTP 小数为二进制 0.5。
+			raw := seconds<<32 | 0x80000000
+			if got := decodeNTP(raw, reference); !got.Equal(want) {
+				t.Fatalf("NTP 0x%016x: got %v, want %v", raw, got, want)
+			}
+		}
+	}
+}
+
+func TestSenderReportAnchorFrameTime(t *testing.T) {
+	ntp := time.Date(2026, 11, 30, 0, 0, 0, 500_000_000, time.UTC)
+	anchor := senderReportAnchor{ntpTime: ntp, rtpTimestamp: 0xfffffff0}
+	for _, ticks := range []int32{-3600, 0, 3600} {
+		want := ntp.Add(time.Duration(ticks) * time.Second / 90_000)
+		if got := anchor.frameTime(anchor.rtpTimestamp+uint32(ticks), 90_000); !got.Equal(want) {
+			t.Fatalf("RTP 偏移 %d: got %v, want %v", ticks, got, want)
+		}
+	}
+}
+
 func TestFrameClock(t *testing.T) {
 	start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	const rate, timeout = 90_000, 30 * time.Second

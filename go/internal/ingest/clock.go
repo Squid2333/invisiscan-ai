@@ -13,6 +13,36 @@ const (
 	ClockFallbackLocal ClockSource = "fallback_local"
 )
 
+type senderReportAnchor struct {
+	receivedAt   time.Time
+	ntpTime      time.Time
+	rtpTimestamp uint32
+}
+
+func (a senderReportAnchor) frameTime(timestamp uint32, rate int) time.Time {
+	if a.ntpTime.IsZero() {
+		return time.Time{}
+	}
+	// RTP 时间戳是 32 位计数。先相减再转为有符号值，能处理回绕和早于锚点的帧。
+	delta := int32(timestamp - a.rtpTimestamp)
+	return a.ntpTime.Add(time.Duration(delta) * time.Second / time.Duration(rate))
+}
+
+func decodeNTP(raw uint64, receivedAt time.Time) time.Time {
+	const epochOffset int64 = 2_208_988_800
+	const era int64 = 1 << 32
+	reference := receivedAt.Unix() + epochOffset
+	seconds := (reference &^ (era - 1)) | int64(raw>>32)
+	if seconds-reference > era/2 {
+		seconds -= era
+	} else if reference-seconds > era/2 {
+		seconds += era
+	}
+	// 低 32 位表示 2^-32 秒的分数。gortsplib v4 将它直接当成纳秒，换算会偏大。
+	nanos := int64((raw & 0xffffffff) * 1_000_000_000 >> 32)
+	return time.Unix(seconds-epochOffset, nanos).UTC()
+}
+
 // frameClock 负责回答“这一帧到底是几点”。它记住两个锚点：
 // 第一帧的到达时间（判断 SR 到底迟到多久），以及回退时用的“本机时间 + 当时 RTP 时间戳”。
 type frameClock struct {
@@ -26,7 +56,7 @@ type frameClock struct {
 //  1. 有 SR 且没超时 → 走 RTCP。公式是：
 //     SR 里的 NTP 时间 + (当前 RTP 时间戳 - SR 里的 RTP 时间戳) / 90000
 //     90000 是 H.264 的时钟频率，所以时间戳差 90000 就是差 1 秒。
-//     这一步库已经算好了（传进来的 ntp 就是结果），这里只决定“用不用它”。
+//     ntp 是由 senderReportAnchor 换算出的帧时间；这里只判断报告是否还有效。
 //
 //  2. 一次 SR 都没收到 → 返回零值，调用方把帧丢掉。只预热解码器、不出画面。
 //     启动那几秒画面里一般没人，丢掉比“缓存几秒再回填”省事得多。

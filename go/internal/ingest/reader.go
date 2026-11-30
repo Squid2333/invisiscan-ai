@@ -151,7 +151,7 @@ func readSession(
 	sps, pps := video.SafeParams()
 	var started bool
 	var ssrc uint32
-	var lastReport time.Time
+	var anchor senderReportAnchor
 	startReading := time.Now()
 	var clock frameClock
 	// pending 存“已经交给解码器、但画面还没吐出来”的帧，key 是 PTS。
@@ -169,12 +169,14 @@ func readSession(
 			return
 		}
 		now := time.Now()
-		if lastReport.IsZero() {
+		if anchor.receivedAt.IsZero() {
 			logger.Info("收到首个 RTCP SR", "ssrc", report.SSRC, "seconds_since_setup", now.Sub(startReading).Seconds())
 		} else {
-			logger.Debug("收到 RTCP SR", "interval_seconds", now.Sub(lastReport).Seconds())
+			logger.Debug("收到 RTCP SR", "interval_seconds", now.Sub(anchor.receivedAt).Seconds())
 		}
-		lastReport = now
+		anchor = senderReportAnchor{
+			receivedAt: now, ntpTime: decodeNTP(report.NTPTime, now), rtpTimestamp: report.RTPTime,
+		}
 	})
 	// TCP 的数据回调按接收顺序执行。解码器输出时用 PTS 取回对应 AU 的时间，
 	// 即使 H.264 解码有延迟或 B 帧重排，也不会把时间贴给别的画面。
@@ -224,8 +226,8 @@ func readSession(
 			for _, nalu := range au {
 				typ := nalu[0] & 0x1f
 				if typ >= 1 && typ <= 5 {
-					ntp, _ := client.PacketNTP(media, packet)
-					frameTime, source := clock.frameTime(arrival, lastReport, ntp, pts, rate, srTimeout)
+					ntp := anchor.frameTime(packet.Timestamp, rate)
+					frameTime, source := clock.frameTime(arrival, anchor.receivedAt, ntp, pts, rate, srTimeout)
 					pending[pts] = Frame{Time: frameTime, ReceivedAt: arrival.UTC(), ClockSource: source,
 						RTPSequence: packet.SequenceNumber, RTPTimestamp: packet.Timestamp}
 					break

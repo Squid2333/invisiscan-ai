@@ -103,7 +103,7 @@ Go 侧 `TaskQueue`/客户端都按"一个摄像头流固定连一个 PerceptionS
 
 新方案中，采集端不再在画面上绘制时间，消费端也不再做模板匹配。每帧的时间由 Go 的解码层确定：
 
-1. MediaMTX 保持默认 `useAbsoluteTimestamp: false`。这时它用自己收到帧时的系统时间作为该帧的绝对时间，并通过周期性 RTCP sender report（约每 10 秒一次）发给读端。Go 侧用 gortsplib 的 `PacketNTP` 按 `ref_ntp + (rtp_ts - ref_rtp) / 90000` 换算每帧时间。这个时间是"MediaMTX 接收时刻"，比旧链路烧屏的"采集时刻"晚一个编码加本机传输的延迟（ultrafast + zerolatency 下通常在 100 ms 量级，阶段二实测并写进文档）。旧链路的 OCR 时间只有秒级精度，所以新时间在精度上仍然更好，只是带一个固定的小偏移。
+1. MediaMTX 保持默认 `useAbsoluteTimestamp: false`，以本机系统时间和媒体 PTS 估算帧的绝对时间，并通过周期性 RTCP Sender Report（约每 10 秒一次）发给读端。Go 侧直接读取报告里的 NTP 和 RTP 锚点，按 `ref_ntp + (rtp_ts - ref_rtp) / 90000` 换算。NTP 低 32 位按秒的小数解码，以避开 gortsplib v4 将它当纳秒的换算错误。这个时间用于定位录像中的帧，和相机采集时刻的差值要通过同帧对照实测。
 2. 不开 `useAbsoluteTimestamp: true`。开启后时间来自发布端，而 ffmpeg 发布端不保证发出带墙钟的 SR，MediaMTX issue #5355 记录了开启后因收不到 SR 丢掉全部 RTP 包的情况。
 3. 第一个 SR 到达前，只解码预热并丢弃尚无绝对时间的画面。SR 连续缺失达到 30 秒时告警，标记 `fallback_local`，用本机接收时间作为锚点并沿 RTP 帧间隔推算。收到新的 SR 后恢复使用 `rtcp`。每次重连重新等待该会话的 SR，早于或等于上一已输出帧时间的画面直接丢弃。
 4. 时间水印如果回放时仍需要，在 MediaMTX playback 的前端或回放播放器上叠加，不进推理链路。
