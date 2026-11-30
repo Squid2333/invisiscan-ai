@@ -299,10 +299,18 @@ def save_video(video_dir: str, frame_root_dir: str):
                 print(f"{bucket_dir} 合成失败: {e}")
 
 
-def frame_capture_thread(video_url, frame_dir: str):
-    ensure_dir(frame_dir)
+def frame_capture_thread(video_url, frame_dir: str, mediamtx_input=False):
+    if not mediamtx_input:
+        ensure_dir(frame_dir)
 
     def _open_cap():
+        if mediamtx_input:
+            # 读的是直播流，连接或读帧超时后交给外层重连。
+            return cv2.VideoCapture(
+                video_url,
+                cv2.CAP_FFMPEG,
+                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000],
+            )
         c = cv2.VideoCapture(video_url)
         c.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         c.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
@@ -330,17 +338,18 @@ def frame_capture_thread(video_url, frame_dir: str):
             continue
         capture_time = datetime.now()
         timestamp = capture_time.strftime("%Y-%m-%d %H:%M:%S")
-        filename_ts = capture_time.strftime("%Y-%m-%d_%H-%M-%S_%f")
-        current_frame_dir = hour_bucket_dir(frame_dir, capture_time)
-        ensure_dir(current_frame_dir)
 
-        if ROTATE_CCW_90:
-            frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
-
-        try:
-            save_frame(frame, current_frame_dir, timestamp, filename_ts)
-        except Exception as e:
-            print("save_frame failed:", e)
+        # 临时转发模式直接使用已经旋转的画面，录像交给 MediaMTX。
+        if not mediamtx_input:
+            filename_ts = capture_time.strftime("%Y-%m-%d_%H-%M-%S_%f")
+            current_frame_dir = hour_bucket_dir(frame_dir, capture_time)
+            ensure_dir(current_frame_dir)
+            if ROTATE_CCW_90:
+                frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            try:
+                save_frame(frame, current_frame_dir, timestamp, filename_ts)
+            except Exception as e:
+                print("save_frame failed:", e)
 
         try:
             if frame_queue.full():
@@ -351,6 +360,10 @@ def frame_capture_thread(video_url, frame_dir: str):
             frame_queue.put_nowait((frame, timestamp))
         except queue.Full:
             pass
+
+        # RTSP 直播流自身按帧到达，再节流会让读端积压。
+        if mediamtx_input:
+            continue
 
         frame_seconds = (datetime.now() - start_time).total_seconds()
         wait_time = max(0.0, 1.0 / FPS - frame_seconds)
@@ -428,23 +441,32 @@ def publisher_loop():
 
 
 def main():
-    ensure_dir(FRAME_DIR)
-    ensure_dir(VIDEO_DIR)
+    source_path = os.getenv("RGBDSORT_MEDIAMTX_SOURCE_PATH", "").strip().strip("/")
+    video_url = VIDEO_URL
+    if source_path:
+        if source_path == PATH.strip("/"):
+            raise SystemExit("MediaMTX 源路径不能和旧推流输出路径相同。")
+        video_url = f"rtsp://{MTX_HOST}:{PORT}/{source_path}"
+        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+        print(f"从 MediaMTX 读取已旋转的画面：{video_url}")
+    else:
+        ensure_dir(FRAME_DIR)
+        ensure_dir(VIDEO_DIR)
 
     t_cap = threading.Thread(
         target=frame_capture_thread,
-        args=(VIDEO_URL, FRAME_DIR),
-        daemon=True
-    )
-
-    t_save = threading.Thread(
-        target=save_video,
-        args=(VIDEO_DIR, FRAME_DIR),
+        args=(video_url, FRAME_DIR, bool(source_path)),
         daemon=True
     )
 
     t_cap.start()
-    t_save.start()
+    if not source_path:
+        t_save = threading.Thread(
+            target=save_video,
+            args=(VIDEO_DIR, FRAME_DIR),
+            daemon=True
+        )
+        t_save.start()
 
     try:
         publisher_loop()
