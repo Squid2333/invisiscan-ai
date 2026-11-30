@@ -172,7 +172,7 @@ A 的识别底库查询改为：`face_templates` 未删除且 active、`subjects
 
 **录像：沿用 ARCHITECTURE §3 的单流方案，保留 4 天。**
 
-- **录制方式：** MediaMTX 直接录制推理用的那路流（1440×2560、约 4 Mbps），只换封装，不解码也不重新编码，录像和推理帧的时间完全一致。`recordFormat: fmp4`、`recordSegmentDuration: 1h` 不变。
+- **录制方式：** MediaMTX 直接录制 1440×2560、25 fps 的 H.264 流，编码目标约 4 Mbps，只换封装。Go 从同一路流在推理前按帧时间选帧，上限由 Go 配置项 `perception_max_fps` 控制，默认 8 fps，所选帧保留原始时间戳用于定位录像。`recordFormat: fmp4`、`recordSegmentDuration: 1h` 不变。
 - **保留期：** `recordDeleteAfter: 96h`。MediaMTX 默认只保留 1 天，必须显式设置。
 - **存储量：** 按 4 Mbps 算，每路相机每天约 43 GB，4 天约 173 GB。实际码率在阶段二实测后再核算。
 - **元数据：** `recordings` 表照常由 A 写入并复制到云端，所以 main 能查到"某个事件对应哪段录像"。切片被 MediaMTX 删除后，A 在启动扫描和定时扫描时写 `recordings.deleted_at`，随复制同步到云端。云端的 `recordings` 行可以保留得比文件久，main 据此显示"录像已过期"。

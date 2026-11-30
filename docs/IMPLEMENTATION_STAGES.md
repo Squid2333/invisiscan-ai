@@ -44,9 +44,16 @@
 
 **目标：** 让实际相机稳定地产生带可信时间的帧，并让 Python 感知服务输出与旧链路一致的检测输入。
 
-1. **核实设备与推流。** 在 A 上记录 `v4l2-ctl --list-formats-ext` 结果，确认 MJPEG/分辨率/8 fps；用 `transpose=2` 验证方向，配置 MediaMTX `runOnInit` 与重启。记录实际码率、CPU/GPU 占用和录制目录增长，核算 4 天保留期的磁盘余量。此时可打开 MediaMTX 录制用于容量测试，切片登记放到阶段五。
+1. **核实设备与推流。** 在 A 上记录 `v4l2-ctl --list-formats-ext` 结果，确认 MJPEG、分辨率和相机可用的采集帧率；用 `transpose=2` 验证方向，配置 MediaMTX `runOnInit` 与重启。记录实际码率、CPU/GPU 占用和录制目录增长，核算 4 天保留期的磁盘余量。此时可打开 MediaMTX 录制用于容量测试，切片登记放到阶段五。
+
+   **状态：已结项（2026-11-30，兼容脚本版本 `da14245`）。** 主机 A 使用实际 USB 相机和 MediaMTX `v1.16.1_linux_amd64`，推流与录制平稳运行约 2 小时，现场已检查设备和画面。相机采集为 MJPEG、2560×1440，经 `transpose=2` 后输出 1440×2560 竖屏。A 上 `v4l2-ctl --list-formats-ext` 显示此分辨率的 MJPEG 仅支持 25 和 30 fps，`--get-parm` 返回 25 fps。FFmpeg 原配置请求 8 fps，从 Mac 对 `/live-raw` 解码 20 秒得到 499 帧，实测推流约 25 fps。现阶段保留 `/live-raw` 和录像的 25 fps，将约 8 fps 的实时推理上限放在 2.3 的调度环节。
+
+   - MediaMTX 通过 `runOnInit` 拉起 FFmpeg，将 H.264 发布到 `/live-raw`。编码参数为 `-c:v libx264 -preset ultrafast -tune zerolatency -b:v 4M -maxrate 4M -bufsize 8M -g 8`。旧脚本以 `RGBDSORT_MEDIAMTX_SOURCE_PATH=live-raw python rtsp_server.py` 启动，给转发到 `/live` 的画面加时间水印，旧识别程序继续读原地址。
+   - MediaMTX 将 `/live-raw` 封装成 fMP4，按约 1 小时切片，部署保留期为 `168h`。录像写入独立盘上的 `/home/c402/视频/Videos/MediaMTXVideos/live-raw/`。现场报告单小时切片约 **1.5 GB**，折合平均约 **3.3 Mbps**。按此推算，4 天约 **144 GB**，7 天约 **252 GB**。以盘上先前测得的 **403 GiB** 可用空间为基线，仅扣除这路录像后，分别余约 **269 GiB** 和 **168 GiB**。
+   - `runOnInitRestart: true` 已配置，主动终止 FFmpeg 的恢复测试本次暂缓。CPU/GPU 占用未留实测数据。切片登记留到阶段五。
+
 2. **实现拉流与帧时间。** gortsplib 接收 RTP/RTCP，解码 H.264，给帧保留 RTP 序号、时间戳和 `clock_source`；在第一个 SR 前缓存待定帧或丢弃，按选定策略做回放测试。SR 长时间缺失才进入 `fallback_local` 并告警。用同一台主机的采集侧记录对照 MediaMTX 时间，实测偏移与 SR 间隔；确认时钟同步和重连后的时间单调性。
-3. **实现调度与传输。** 单槽最新帧、单流仅一个在途 `Perceive` 请求；校验丢帧计数与帧序号连续性口径。Go 客户端同时支持 Unix socket 和本机 TCP 地址，Python 按现有 proto 返回有效配置、模型标识和逐帧时间；测 16 MB 消息限制、两种地址的吞吐及延迟，并实测单 GPU 在目标延迟下能承载的相机路数。
+3. **实现调度与传输。** 采集与录像保留 25 fps。Go 在送入 `Perceive` 前按配置项 `perception_max_fps` 限帧，默认 8 fps（间隔约 125 ms），按帧时间从单槽取最新可用帧，保留所选帧的原始时间戳。单流仅一个在途请求，推理忙时覆盖旧帧。统计取帧和覆盖数量，核对帧序号口径，按整条感知链路的实测吞吐和延迟校准上限。旧链路回归先按约 8 fps 对齐；若需评估更高帧率，用同一段 25 fps 录像比较断轨与 ID 切换。Go 客户端同时支持 Unix socket 和本机 TCP 地址，Python 按现有 proto 返回有效配置、模型标识和逐帧时间；测 16 MB 消息限制、两种地址的吞吐及延迟，并实测单 GPU 在目标延迟下能承载的相机路数。
 4. **移植感知链路。** 锁定 Python 环境和权重哈希，按旧链路顺序实现缩放、VideoDepthAnything 时序窗口、YOLO26m-seg、ROI 深度门限、深度过滤、depth-aware NMS、每框深度、检测模型 ReID 特征、`sparseOptFlow` GMC。每个中间量都能写入离线对比结果，不改变算法阈值。
 5. **建立同帧回归。** 使用同一段原始录像分别喂给旧链路和新服务，按输入帧编号而不是处理完成时间配对；分别比较缩放尺寸、检测框与顺序、分数、深度门限、过滤后框、ReID 特征和 GMC。记录 GPU/库版本和浮点误差，先定位第一处差异，再看最终输出。测试空画面、多人、遮挡、ROI 无有效深度和流断开重连。
 6. **接入真实站点网络。** 在 A 与云端建立由 A 主动连接的 WireGuard 隧道，验证 PostgreSQL 双向订阅能在实际网络下初始同步、断线重连和继续追赶；A 的时钟同步与隧道端口限制按 `IMPLEMENTATION_PLAN.md` 第 4 节检查。

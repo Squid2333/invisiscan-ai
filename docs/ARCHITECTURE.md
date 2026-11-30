@@ -2,7 +2,7 @@
 
 本文描述新项目 `invisiscan-ai` 的架构。它承接旧链路（`RGBDSort` + `AdaFace-master`，四个 Python 进程 + Redis + 共享文件系统）的全部业务能力，但重新划分了进程边界、数据通道和存储模型。
 
-设计目标按优先级排列：链路语义正确（尤其是时间）、单点故障可恢复、GPU 推理可独立扩容、数据可查询可追溯。性能是约束而非目标——输入为单路 2560×1440、8 fps，不需要为高吞吐做妥协设计。
+设计目标按优先级排列：链路语义正确（尤其是时间）、单点故障可恢复、GPU 推理可独立扩容、数据可查询可追溯。性能是约束而非目标——单路相机以 2560×1440、25 fps 采集和录像，实时感知先以约 8 fps 为上限。
 
 ## 1. 旧链路实际做了什么
 
@@ -68,7 +68,7 @@ Cloud server                                                                │ 
 
 图中只有逻辑复制走 WireGuard 隧道。预览图由 A 经公网 HTTPS 直接上传到云厂商对象存储，不走隧道，因为对象存储不在云服务器上。日志、指标和录像代理也走隧道，图中没有画出，见 `IMPLEMENTATION_PLAN.md` 4.1 节。
 
-**采集端（ffmpeg publisher）。** 旧链路读的是本地 USB 摄像头（`RGBDSORT_VIDEO_URL=0`），所以不存在"摄像头直推 RTSP"。新链路用一条 ffmpeg 命令替代 `rtsp_server.py` 的推流部分：`-f v4l2 -framerate 8 -video_size 2560x1440 -i /dev/video0 -vf transpose=2 -c:v libx264 -preset ultrafast -tune zerolatency -g 8 -f rtsp rtsp://127.0.0.1:8554/live`。`transpose=2` 等价于旧代码的 `cv2.ROTATE_90_COUNTERCLOCKWISE`。2560×1440@8 在 USB 上通常要求 MJPEG 输入（`-input_format mjpeg`），部署前用 `v4l2-ctl --list-formats-ext` 确认。这条命令挂在 MediaMTX 的 `runOnInit` + `runOnInitRestart: true` 下，由 MediaMTX 负责拉起和崩溃重启，不再需要单独的 Python 进程和 gnome-terminal。画面上不再烧时间戳。
+**采集端（ffmpeg publisher）。** 旧链路读的是本地 USB 摄像头（`RGBDSORT_VIDEO_URL=0`），所以不存在"摄像头直推 RTSP"。新链路用一条 ffmpeg 命令替代 `rtsp_server.py` 的推流部分：`-f v4l2 -input_format mjpeg -framerate 25 -video_size 2560x1440 -i /dev/video0 -vf transpose=2 -an -c:v libx264 -preset ultrafast -tune zerolatency -b:v 4M -maxrate 4M -bufsize 8M -g 8 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/live-raw`。`transpose=2` 等价于旧代码的 `cv2.ROTATE_90_COUNTERCLOCKWISE`。A 的相机在 MJPEG 2560×1440 下支持 25 和 30 fps，本阶段用 25 fps。这条命令挂在 MediaMTX 的 `runOnInit` + `runOnInitRestart: true` 下，由 MediaMTX 负责拉起和崩溃重启，不再需要单独的 Python 进程和 gnome-terminal。画面上不再烧时间戳。
 
 **MediaMTX** 的职责从"中转站"扩大为"采集与归档的统一入口"。它负责 `record` 配置下的分段录制（`recordFormat: fmp4`，`recordSegmentDuration: 1h`），替掉旧链路"存 JPG → 整点 ffmpeg concat"的整套逻辑。旧链路保留最近 720 个 1 小时切片；新链路的录像只存在 A 本地磁盘、不上云，保留 4 天，对应 `recordDeleteAfter: 96h`（MediaMTX 默认只保留 1d，必须显式改）。切片完成后 MediaMTX 执行 `runOnRecordSegmentComplete` 命令（它是 shell 命令，不是 HTTP 回调），命令里用 curl 把 `MTX_PATH`、`MTX_SEGMENT_PATH`、`MTX_SEGMENT_DURATION` POST 给 Go 的内部接口，由 Go 登记 `recordings`。回放可以直接用 MediaMTX 自带的 playback server（`playback: true`）按绝对时间段取片段，不必自己拼文件。
 
@@ -77,7 +77,7 @@ Cloud server                                                                │ 
 **pipeline（Go，单进程多 goroutine）** 承担全部有状态逻辑：
 
 - *ingest*：用 `gortsplib`（MediaMTX 作者维护的 Go RTSP 库）拉流，按 RTP 时间戳和 RTCP SR 换算每帧墙钟时间（见第 4 节）。H.264 解码走 cgo 绑定的 libavcodec，这也是 gortsplib 官方示例的做法；想规避 cgo 时退化为 `ffmpeg -f rawvideo` 子进程，帧时间仍由 gortsplib 侧确定，两路按 PTS 对齐。
-- *schedule*：单槽"最新帧"缓冲，推理跟不上时丢旧帧而不是积压。旧链路的队列容量是 1000，实际上会积压到几十秒延迟；新链路明确取舍为低延迟，丢帧数计入指标。
+- *schedule*：拉流和解码保留 25 fps。Go 在送入感知服务前按帧时间取帧，上限由 `perception_max_fps` 配置，默认 8 fps，每约 125 ms 取单槽里的最新可用帧并保留原始时间戳。推理忙时后到帧覆盖旧帧，取帧与覆盖数量计入指标。上限根据整条感知链路的实测吞吐和延迟校准。
 - *perceive client*：把整帧 BGR 原图（1440×2560，约 11 MB）发给 Python 感知服务的流式会话，拿回过滤后的检测框、深度、外观特征和 GMC 仿射矩阵。缩放到长边 960 放在 Python 侧用 `cv2.resize(INTER_LINEAR)` 做，保证与旧链路逐像素一致；本机 gRPC 每秒约 90 MB，可以接受，gRPC 最大消息长度需调到 16 MB。gRPC 地址同时支持 TCP 和 Unix domain socket，由配置决定：Go 客户端写 `unix:///run/invisiscan/perception.sock` 或 `127.0.0.1:50051` 都可以，代码里不区分；Python 服务端调用两次 `add_insecure_port`，同时监听 socket 和 TCP 端口。默认部署走 socket，调试时用 TCP 地址（grpcurl、宿主机直接运行 Python 服务）。TCP 端口只监听 127.0.0.1 或 WireGuard 地址。
 - *track*：Go 移植的 BOTSORT（ultralytics 8.3.229 版本语义），只做纯数学部分：卡尔曼（`KalmanFilterXYWH`）、IoU、`fuse_score`、外观余弦距离、两阶段关联、`remove_duplicate_stracks`。依赖图像的两块（GMC 光流、ReID 特征提取）由 Python 算好随检测结果返回，Go 侧只应用矩阵和比特征。这样跟踪器的输入是纯数据，可以离线录制回放、做逐帧回归。
 - *event FSM*：事件进入/结束、轨迹确认（`min_track_frames`）、事件起止时间推导。
@@ -188,7 +188,7 @@ recordings/...                              MediaMTX 录制切片，路径由 re
 
 ```
 gortsplib frame (rtp_ts → frame_time, clock_source)
-  → 最新帧槽（推理忙则覆盖）
+  → 最新帧槽（推理忙则覆盖，送入感知服务前限帧）
   → Perceive stream: send FrameRequest(bgr 原图, frame_time)
       Python: resize 长边 960 → VDA 深度 → ROI 分位数门限
               → YOLO26m-seg(conf 0.05) → 深度过滤 + depth-aware NMS
