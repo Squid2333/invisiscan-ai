@@ -15,7 +15,9 @@ YOLO_AUTOINSTALL=false uv run --project python/person_detection --locked --no-de
 
 `ReIDEncoder` 另行加载同一份校验过的 YOLO26m-seg 权重，将过滤后的框按 BoT-SORT 的规则分组、裁剪，取倒数第二层的 512 维未归一化特征。默认只处理分数至少为 `0.1` 的框，输出列表与过滤后的框顺序一致，其余位置为 `None`。
 
-在仓库根目录运行深度过滤和 ReID 测试。
+每条检测流用一个 `SparseOptFlowGMC`。每帧传入推理尺寸的 BGR 图，返回从上一帧映射到当前帧的 2×3 矩阵，平移量以推理图像素计。沿用旧 `sparseOptFlow` 对整帧取角点，空检测帧也参与估计。Go 在跟踪关联前应用矩阵。 [旧光流实现](https://github.com/ultralytics/ultralytics/blob/v8.4.37/ultralytics/trackers/utils/gmc.py#L241-L299)
+
+在仓库根目录运行深度过滤、ReID 和 GMC 测试。
 
 ```bash
 uv run --project python/person_detection --locked --no-dev python -m unittest discover -s python/person_detection -v
