@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from preprocess import prepare_frame
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="校验 VDA 权重并试跑连续帧推理")
@@ -54,12 +56,14 @@ def main() -> None:
     model = model.to(args.device).eval()
 
     rng = np.random.default_rng(0)
+    height, width = 2560, 1440
     for frame_index in range(3):
-        frame = rng.integers(0, 256, size=(960, 540, 3), dtype=np.uint8)
+        data = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8).tobytes()
+        frame = prepare_frame(data, width, height)
         depth = model.infer_video_depth_one(
-            frame, input_size=384, device=args.device, fp32=args.device == "cpu"
+            frame.rgb, input_size=384, device=args.device, fp32=args.device == "cpu"
         )
-        if depth.shape != frame.shape[:2] or not np.isfinite(depth).all():
+        if depth.shape != frame.bgr.shape[:2] or not np.isfinite(depth).all():
             raise SystemExit(f"第 {frame_index + 1} 帧的深度尺寸或数值错误")
         print(f"第 {frame_index + 1} 帧：{depth.shape} {depth.dtype}")
 

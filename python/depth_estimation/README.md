@@ -4,7 +4,7 @@
 
 `weights.sha256` 记录的哈希与官方发布的 VDA Small 相对深度权重一致。 [官方权重文件](https://huggingface.co/depth-anything/Video-Depth-Anything-Small/blob/main/video_depth_anything_vits.pth)
 
-在仓库根目录运行以下命令。最后一个参数可以换成外部挂载的权重文件路径。脚本先校验 SHA-256，再加载权重，验证 xformers CUDA 算子，并用旧版 VDA 连续处理三张合成帧。
+在仓库根目录运行以下命令。最后一个参数可以换成外部挂载的权重文件路径。脚本先校验 SHA-256，再加载权重，验证 xformers CUDA 算子，并用旧版 VDA 连续处理三张经过预处理的 BGR24 合成帧。
 
 ```bash
 uv run --project python/depth_estimation --locked --no-dev python python/depth_estimation/check_vda.py \
@@ -12,3 +12,9 @@ uv run --project python/depth_estimation --locked --no-dev python python/depth_e
 ```
 
 没有可用 GPU 时，加 `--device cpu` 验证权重和连续帧推理。该模式使用同一份锁文件，将旧时序模块切到已有的 PyTorch attention 路径。
+
+预处理可单独测试。以下命令验证缩放尺寸、BGR 和 RGB 像素、坐标比例及无效帧处理。
+
+```bash
+uv run --project python/depth_estimation --locked --no-dev python -m unittest discover -s python/depth_estimation -v
+```
