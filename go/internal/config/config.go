@@ -23,9 +23,13 @@ type Config struct {
 	DatabaseURL      string        `koanf:"database_url"`
 	RTSPURL          string        `koanf:"rtsp_url"`
 	PerceptionTarget string        `koanf:"perception_target"`
+	DepthTarget      string        `koanf:"depth_target"`
+	DetectionTarget  string        `koanf:"detection_target"`
+	DetectionROI     string        `koanf:"detection_roi"` // 原图像素 x1,y1,x2,y2，off 关闭。
 	PerceptionMaxFPS int           `koanf:"perception_max_fps"`
 	MaxMessageBytes  int           `koanf:"max_message_bytes"`
 	StartupTimeout   time.Duration `koanf:"startup_timeout"`
+	InferenceTimeout time.Duration `koanf:"inference_timeout"`
 	MockCameraID     int64         `koanf:"mock_camera_id"`
 	MockReplayID     string        `koanf:"mock_replay_id"`
 	MinTrackFrames   int32         `koanf:"min_track_frames"`
@@ -60,6 +64,15 @@ func LoadLive(path string) (Config, error) {
 	if err := cfg.validatePerception(); err != nil {
 		return Config{}, err
 	}
+	if (cfg.DepthTarget == "") != (cfg.DetectionTarget == "") {
+		return Config{}, fmt.Errorf("depth_target and detection_target must be set together")
+	}
+	if cfg.DepthTarget == "" && cfg.PerceptionTarget == "" {
+		return Config{}, fmt.Errorf("perception_target or both realtime targets are required")
+	}
+	if cfg.DepthTarget != "" && cfg.InferenceTimeout <= 0 {
+		return Config{}, fmt.Errorf("inference_timeout must be positive")
+	}
 	if cfg.PerceptionMaxFPS <= 0 || cfg.PerceptionMaxFPS > int(time.Second) {
 		return Config{}, fmt.Errorf("perception_max_fps must permit a positive frame interval")
 	}
@@ -88,7 +101,7 @@ func load(path string) (Config, error) {
 
 	// 帧数取自 legacy/RGBDSort/sort.py。深度平滑系数取自
 	// legacy/RGBDSort/RGBsort.py 的 update_track_depth_cache。
-	cfg := Config{PerceptionMaxFPS: 8, MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8}
+	cfg := Config{PerceptionMaxFPS: 8, InferenceTimeout: 30 * time.Second, MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
@@ -100,6 +113,9 @@ func load(path string) (Config, error) {
 func (c Config) Validate() error {
 	if err := c.validatePerception(); err != nil {
 		return err
+	}
+	if c.PerceptionTarget == "" {
+		return fmt.Errorf("perception_target is required")
 	}
 	parsed, err := url.Parse(c.DatabaseURL)
 	if err != nil || parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" || parsed.Host == "" {
@@ -117,14 +133,11 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// validatePerception 是两条路径共用的那部分校验：实例名、感知服务地址、
+// validatePerception 是两条路径共用的那部分校验：实例名、
 // 单条消息上限、建流超时。抽出来是为了 mock 和 live 用同一套标准，不会各写一份。
 func (c Config) validatePerception() error {
 	if c.InstanceID == "" {
 		return fmt.Errorf("instance_id is required")
-	}
-	if c.PerceptionTarget == "" {
-		return fmt.Errorf("perception_target is required")
 	}
 	if c.MaxMessageBytes < 1<<20 {
 		return fmt.Errorf("max_message_bytes must be at least 1048576")

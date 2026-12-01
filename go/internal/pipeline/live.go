@@ -13,6 +13,8 @@ import (
 	"github.com/Squid2333/invisiscan-ai/go/internal/ingest"
 )
 
+type liveRunner func(context.Context, frameSource) (scheduleStats, error)
+
 // RunLive 把真实 RTSP 流接到感知服务：拉流 → 限帧 → 发帧 → 收结果，最后打一份测量报告。
 //
 // source 这个闭包是“把 ingest.Run 掰成调度器要的形状”：调度器只认
@@ -26,12 +28,39 @@ import (
 // 结尾那个判断有点绕：如果测量窗口到了（DeadlineExceeded）却一帧结果都没收到，
 // 说明链路根本没通，得报错；否则调用方只会看到“测完了、就是没数据”，容易误判成正常。
 func RunLive(ctx context.Context, cfg config.Config, client invisiscanv1.PerceptionServiceClient, logger *slog.Logger) error {
+	return runLive(ctx, cfg, logger, func(ctx context.Context, source frameSource) (scheduleStats, error) {
+		return runScheduled(ctx, cfg, source, client, logger)
+	})
+}
+
+func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	depth, err := NewPerceptionConnection(cfg.DepthTarget, cfg.MaxMessageBytes)
+	if err != nil {
+		return fmt.Errorf("创建深度连接: %w", err)
+	}
+	defer depth.Close()
+	detection, err := NewPerceptionConnection(cfg.DetectionTarget, cfg.MaxMessageBytes)
+	if err != nil {
+		return fmt.Errorf("创建检测连接: %w", err)
+	}
+	defer detection.Close()
+	open, err := realtimeOpener(cfg, invisiscanv1.NewDepthServiceClient(depth),
+		invisiscanv1.NewPersonDetectionServiceClient(detection), logger)
+	if err != nil {
+		return err
+	}
+	return runLive(ctx, cfg, logger, func(ctx context.Context, source frameSource) (scheduleStats, error) {
+		return runScheduledWith(ctx, cfg, source, open, logger)
+	})
+}
+
+func runLive(ctx context.Context, cfg config.Config, logger *slog.Logger, run liveRunner) error {
 	source := func(ctx context.Context, offer func(ingest.Frame)) error {
 		return ingest.Run(ctx, cfg.RTSPURL, ingest.Options{
 			SenderReportTimeout: 30 * time.Second, ReconnectDelay: time.Second,
 		}, logger, offer)
 	}
-	stats, err := runScheduled(ctx, cfg, source, client, logger)
+	stats, err := run(ctx, source)
 	fields := []any{
 		"perception_max_fps", cfg.PerceptionMaxFPS, "decoded", stats.decoded, "overwritten", stats.overwritten,
 		"selected", stats.selected, "responses", stats.responses, "pending", stats.pending,
@@ -48,6 +77,19 @@ func RunLive(ctx context.Context, cfg config.Config, client invisiscanv1.Percept
 	}
 	if stats.responses > 1 {
 		fields = append(fields, "dispatch_fps", float64(stats.responses-1)/stats.lastSentAt.Sub(stats.firstSentAt).Seconds())
+	}
+	if cfg.DepthTarget != "" {
+		fields = append(fields, "warmups", stats.warmups, "rpc_reconnects", stats.rpcReconnects,
+			"handoff_bytes", stats.handoffBytes, "detections", stats.detections)
+		if stats.responses > 0 {
+			samples := time.Duration(stats.responses)
+			fields = append(fields,
+				"depth_rpc_mean_ms", durationMS(stats.depthRPC.total/samples),
+				"detection_rpc_mean_ms", durationMS(stats.detectionRPC.total/samples),
+				"depth_compute_mean_ms", stats.depthComputeMS/float64(stats.responses),
+				"detection_compute_mean_ms", stats.detectionComputeMS/float64(stats.responses),
+				"handoff_mib_per_second", (float64(stats.handoffBytes)/(1<<20))/stats.lastReplyAt.Sub(stats.firstSentAt).Seconds())
+		}
 	}
 	logger.Info("真实流感知测量结束", fields...)
 	if err == nil && stats.responses == 0 && ctx.Err() == context.DeadlineExceeded {

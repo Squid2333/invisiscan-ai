@@ -21,6 +21,9 @@ func runLive(ctx context.Context, configPath string, logger *slog.Logger) error 
 	if err != nil {
 		return fmt.Errorf("加载真实拉流配置: %w", err)
 	}
+	if cfg.DepthTarget != "" {
+		return pipeline.RunRealtime(ctx, cfg, logger)
+	}
 	conn, err := pipeline.NewPerceptionConnection(cfg.PerceptionTarget, cfg.MaxMessageBytes)
 	if err != nil {
 		return fmt.Errorf("创建感知连接: %w", err)

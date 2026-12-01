@@ -97,3 +97,26 @@ INVISISCAN_TEST_PERCEPTION_TARGET='127.0.0.1:50051' \
 INVISISCAN_TEST_PERCEPTION_SOCKET='/tmp/invisiscan-perception.sock' \
 go test ./go/internal/pipeline -run '^TestPythonPerceptionTransports$' -count=1 -v
 ```
+## 两个真实感知服务
+
+在仓库根目录运行，先执行 `make proto-gen` 更新 Go/Python 桩代码。深度和检测使用各自锁定的 Python 环境，默认在 CUDA 上运行。分别在两个终端启动。将示例权重路径换成部署时的外部挂载路径即可。
+
+```bash
+PYTHONPATH=python:python/gen uv run --project python/depth_estimation --locked --no-dev \
+  python python/depth_estimation/server.py --listen unix:/tmp/invisiscan-depth.sock \
+  --weights legacy/RGBDSort/weights/video_depth_anything_vits.pth
+```
+
+```bash
+PYTHONPATH=python:python/gen YOLO_AUTOINSTALL=false uv run --project python/person_detection --locked --no-dev \
+  python python/person_detection/server.py --listen unix:/tmp/invisiscan-detection.sock \
+  --weights legacy/RGBDSort/weights/yolo26m-seg.pt
+```
+
+用 Go 拉一条 25 fps 的 RTSP 流。设置 `INVISISCAN_RTSP_URL` 覆盖示例配置的本机地址。
+
+```bash
+go run -tags libavcodec ./go/cmd/pipeline -live -config config/realtime.yaml -duration 30s
+```
+
+`depth_target` 和 `detection_target` 各自支持 Unix socket 和 TCP。使用 TCP 时，Python 的 `--listen` 和 Go 的服务地址填同一个 `127.0.0.1:端口`。用 `detection_roi: "800,1000,1200,1100"` 或环境变量 `INVISISCAN_DETECTION_ROI` 配置原图像素矩形，留空采用旧默认值，`off` 关闭 ROI。首帧用于两次 VDA 预热。检测开始后，日志里的 `handoff_bytes` 统计从深度结果转交给检测的 BGR 和 float32 深度字节。该数据经过深度到 Go、Go 到检测两段本机传输。各段 RPC 时间包含服务端计算和传输。

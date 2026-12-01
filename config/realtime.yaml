@@ -1,0 +1,10 @@
+instance_id: dev-realtime
+rtsp_url: rtsp://127.0.0.1:8554/live-raw
+depth_target: unix:///tmp/invisiscan-depth.sock
+detection_target: unix:///tmp/invisiscan-detection.sock
+# 原图像素 x1,y1,x2,y2。留空使用旧默认值，off 关闭 ROI。
+detection_roi: ""
+perception_max_fps: 8
+max_message_bytes: 16777216
+startup_timeout: 10s
+inference_timeout: 30s

@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package invisiscan.v1;
+
+import "google/protobuf/timestamp.proto";
+import "invisiscan/v1/common.proto";
+import "invisiscan/v1/perception.proto";
+
+option go_package = "github.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1";
+
+service DepthService {
+  rpc EstimateDepth(stream EstimateDepthRequest) returns (stream EstimateDepthResponse);
+}
+
+service PersonDetectionService {
+  rpc DetectPeople(stream DetectPeopleRequest) returns (stream DetectPeopleResponse);
+}
+
+message DepthStreamConfig {
+  string stream_id = 1;
+  int32 max_side = 2;         // 0 使用默认值 960。
+  int32 depth_input_size = 3; // 0 使用默认值 384。
+}
+
+message DepthStreamReady {
+  DepthStreamConfig config = 1;
+  string model = 2;
+}
+
+message EstimateDepthRequest {
+  oneof payload {
+    DepthStreamConfig config = 1;
+    FrameRequest frame = 2;
+  }
+}
+
+message EstimateDepthResponse {
+  oneof payload {
+    DepthStreamReady ready = 1;
+    DepthFrameResult result = 2;
+  }
+}
+
+message DepthFrameResult {
+  uint64 frame_seq = 1;
+  google.protobuf.Timestamp frame_time = 2;
+  Image image = 3;         // 推理尺寸 BGR24。
+  bytes depth_f32le = 4;    // 行优先、无填充，与 image 逐像素对齐。
+  double scale_w = 5;      // 推理坐标乘此比例得到原图横坐标。
+  double scale_h = 6;      // 推理坐标乘此比例得到原图纵坐标。
+  // 每条流首帧只用于两次 VDA 预热，回包无图像和深度。
+  bool warmed_up = 7;
+  Timings timings = 8;
+}
+
+message PersonDetectionStreamConfig {
+  string stream_id = 1;
+  oneof roi_selection {
+    BBox roi = 2; // 原图像素坐标。未选时使用服务端默认 ROI。
+    bool disable_roi = 3;
+  }
+}
+
+message PersonDetectionStreamReady {
+  PersonDetectionStreamConfig config = 1;
+  string model = 2;
+  int32 reid_dim = 3;
+}
+
+message DetectPeopleRequest {
+  oneof payload {
+    PersonDetectionStreamConfig config = 1;
+    DepthFrameResult frame = 2;
+  }
+}
+
+message DetectPeopleResponse {
+  oneof payload {
+    PersonDetectionStreamReady ready = 1;
+    FrameResult result = 2;
+  }
+}

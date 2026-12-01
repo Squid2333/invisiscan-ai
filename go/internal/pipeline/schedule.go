@@ -74,6 +74,7 @@ type durationStats struct {
 	max   time.Duration
 }
 
+// observe 累加一次耗时并更新最大值，供结束时计算平均值和峰值。
 func (s *durationStats) observe(value time.Duration) {
 	s.total += value
 	s.max = max(s.max, value)
@@ -83,31 +84,68 @@ func (s *durationStats) observe(value time.Duration) {
 // 数量类字段（selected/responses/decoded/overwritten）看“丢了多少、发了多少”，
 // 时间类字段（slotWait/rpc）看“节拍准不准、推理多慢”，首尾字段用来算平均帧率和实际运行时长。
 type scheduleStats struct {
-	selected     uint64
-	responses    uint64
-	decoded      uint64
-	overwritten  uint64
-	pending      bool
-	firstSeq     uint64
-	lastSeq      uint64
-	payloadBytes uint64
-	firstSentAt  time.Time
-	lastSentAt   time.Time
-	lastReplyAt  time.Time
-	slotWait     durationStats
-	rpc          durationStats
-	elapsed      time.Duration
+	selected                           uint64
+	responses                          uint64
+	decoded                            uint64
+	overwritten                        uint64
+	pending                            bool
+	firstSeq                           uint64
+	lastSeq                            uint64
+	payloadBytes                       uint64
+	firstSentAt                        time.Time
+	lastSentAt                         time.Time
+	lastReplyAt                        time.Time
+	slotWait                           durationStats
+	rpc                                durationStats
+	depthRPC                           durationStats
+	detectionRPC                       durationStats
+	depthComputeMS, detectionComputeMS float64
+	detections                         uint64
+	handoffBytes                       uint64
+	rpcReconnects                      uint64
+	warmups                            uint64
+	elapsed                            time.Duration
 }
 
-// runScheduled 把两件事并行起来：一边拉流往槽里放帧，一边按节拍取帧发推理。
-//
-// 拉流放在独立 goroutine 里，因为它会阻塞在网络上；调度在主 goroutine 里跑。
-// 收尾顺序要留意：dispatchFrames 返回后先 cancel，再把 sourceDone 读出来——
-// 拉流端收到取消信号才会退出并向 channel 写值。反过来的话会死等。
-//
-// 统计里的 decoded/overwritten 是循环结束后直接从槽里读的终值，不是过程中累加的。
+// frameExchangeStats 区分预热帧与有效推理帧，并记录两段 RPC、计算时间和转交字节数。
+type frameExchangeStats struct {
+	depthRPC, detectionRPC             time.Duration
+	depthComputeMS, detectionComputeMS float64
+	detections                         uint64
+	handoffBytes                       uint64
+	warmedUp                           bool
+}
+
+// scheduledExchange 等一帧的感知往返结束后返回统计。
+type scheduledExchange func(*invisiscanv1.FrameRequest) (frameExchangeStats, error)
+
+// scheduledOpener 为指定 RTSP 会话建流，返回逐帧调用函数和关流函数。
+type scheduledOpener func(context.Context, uint64) (scheduledExchange, context.CancelFunc, error)
+
+// runScheduled 通过早期 Perceive 接口运行同一套最新帧调度。
 func runScheduled(ctx context.Context, cfg config.Config, source frameSource,
 	client invisiscanv1.PerceptionServiceClient, logger *slog.Logger) (scheduleStats, error) {
+	return runScheduledWith(ctx, cfg, source, legacyScheduledOpener(cfg, client, logger), logger)
+}
+
+// legacyScheduledOpener 把单条 Perceive 流接到通用调度器，每次调用只往返一帧。
+func legacyScheduledOpener(cfg config.Config, client invisiscanv1.PerceptionServiceClient, logger *slog.Logger) scheduledOpener {
+	return func(ctx context.Context, session uint64) (scheduledExchange, context.CancelFunc, error) {
+		stream, closeStream, err := startScheduledStream(ctx, cfg, session, client, logger)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(frame *invisiscanv1.FrameRequest) (frameExchangeStats, error) {
+			_, err := perceiveFrame(stream, frame)
+			return frameExchangeStats{}, err
+		}, closeStream, nil
+	}
+}
+
+// runScheduledWith 并行拉流和调度，拉流端持续把最新帧放进单槽。
+// 调度结束后先取消拉流，再等待拉流端退出并读取槽的最终计数。
+func runScheduledWith(ctx context.Context, cfg config.Config, source frameSource,
+	open scheduledOpener, logger *slog.Logger) (scheduleStats, error) {
 	started := time.Now()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -119,7 +157,7 @@ func runScheduled(ctx context.Context, cfg config.Config, source frameSource,
 		cancel()
 	}()
 
-	stats, err := dispatchFrames(runCtx, cfg, slot, client, logger)
+	stats, err := dispatchFrames(runCtx, cfg, slot, open, logger)
 	cancel()
 	sourceErr := <-sourceDone
 	stats.decoded, stats.overwritten = slot.decoded, slot.overwritten
@@ -136,12 +174,12 @@ func runScheduled(ctx context.Context, cfg config.Config, source frameSource,
 // 关键点只有一句：**发帧的节奏由定时器控制，取帧永远是“当前最新的那一帧”**。
 // 这样推理变慢时不会积压，只会丢帧——测量的 overwritten 就是丢了多少。
 //
-// 感知流是按 RTSP 会话建的：拉流重连一次，session 变一次，这里就关旧流、建新流，
-// 保证服务端那边不会把两条连接的帧混在同一个会话里。
+// RTSP 重连后建新会话。双服务模式中任一 RPC 中断时也一起重建两条流，
+// 并取当时最新的帧重新预热。
 func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
-	client invisiscanv1.PerceptionServiceClient, logger *slog.Logger) (scheduleStats, error) {
+	open scheduledOpener, logger *slog.Logger) (scheduleStats, error) {
 	var stats scheduleStats
-	var stream *perceptionStream
+	var exchange scheduledExchange
 	var closeStream context.CancelFunc
 	defer func() {
 		if closeStream != nil {
@@ -171,12 +209,12 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 		}
 		// 第一次发帧、或者拉流重连换了会话，才需要建流；同一会话内复用这条流，
 		// 省掉每帧都握手的开销。
-		if stream == nil || session != activeSession {
+		if exchange == nil || session != activeSession {
 			if closeStream != nil {
 				closeStream()
 			}
 			var err error
-			stream, closeStream, err = startScheduledStream(ctx, cfg, session, client, logger)
+			exchange, closeStream, err = open(ctx, session)
 			if err != nil {
 				if ctx.Err() != nil {
 					return stats, nil
@@ -208,11 +246,25 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 			return stats, fmt.Errorf("帧 %d 的感知请求为 %d 字节，超过 %d 字节限制", frame.FrameSeq, size, cfg.MaxMessageBytes)
 		}
 		started := time.Now()
-		if _, err := exchangeFrame(stream, request); err != nil {
+		stages, err := exchange(frame)
+		if err != nil {
 			if ctx.Err() != nil {
 				return stats, nil
 			}
+			if cfg.DepthTarget != "" && isRealtimeDisconnect(err) {
+				logger.Warn("感知流中断，将重建深度和检测会话", "frame_seq", frame.FrameSeq, "error", err)
+				closeStream()
+				exchange, closeStream = nil, nil
+				stats.rpcReconnects++
+				timer.Reset(max(0, time.Until(started.Add(period))))
+				continue
+			}
 			return stats, err
+		}
+		if stages.warmedUp {
+			stats.warmups++
+			timer.Reset(max(0, time.Until(started.Add(period))))
+			continue
 		}
 		stats.responses++
 		// 统计只在真正拿到结果之后才记：失败的那次不进吞吐，也不算进平均耗时。
@@ -224,6 +276,12 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 		stats.lastSentAt = started
 		stats.lastReplyAt = time.Now()
 		stats.payloadBytes += uint64(len(frame.Image.Data))
+		stats.handoffBytes += stages.handoffBytes
+		stats.depthRPC.observe(stages.depthRPC)
+		stats.detectionRPC.observe(stages.detectionRPC)
+		stats.depthComputeMS += stages.depthComputeMS
+		stats.detectionComputeMS += stages.detectionComputeMS
+		stats.detections += stages.detections
 		stats.slotWait.observe(started.Sub(queued.at))
 		stats.rpc.observe(stats.lastReplyAt.Sub(started))
 		// 下一拍从“实际发送时刻”开始算，而不是从上一次定时的时刻。

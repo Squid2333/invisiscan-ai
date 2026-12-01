@@ -113,12 +113,13 @@ func TestScheduleLatestFrameWhilePerceptionIsBusy(t *testing.T) {
 	offer(1, 1)
 	var stats scheduleStats
 	var dispatchErr error
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var worker sync.WaitGroup
 	worker.Add(1)
 	go func() {
 		defer worker.Done()
-		stats, dispatchErr = dispatchFrames(ctx, cfg, slot,
-			invisiscanv1.NewPerceptionServiceClient(conn), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		open := legacyScheduledOpener(cfg, invisiscanv1.NewPerceptionServiceClient(conn), logger)
+		stats, dispatchErr = dispatchFrames(ctx, cfg, slot, open, logger)
 	}()
 	defer func() {
 		cancel()
