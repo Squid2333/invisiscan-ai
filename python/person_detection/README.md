@@ -13,7 +13,9 @@ YOLO_AUTOINSTALL=false uv run --project python/person_detection --locked --no-de
 
 每条检测流创建一个 `DepthFilter`。`DepthFilterConfig(roi=(x1, y1, x2, y2))` 用原图像素坐标配置 ROI，默认 `(800, 1000, 1200, 1100)`。`roi=None` 关闭 ROI，使用默认门限 `2.9`。将 `PersonDetector.detect` 的结果、同帧 VDA 深度图和预处理的 `scale_w`、`scale_h` 交给 `DepthFilter.apply`。过滤结果带原候选索引，本帧门限和 ROI 是否有效。更换 ROI 或重连时创建新实例，从空的 ROI 历史开始。Go 侧传入相机配置安排在 2.4.8。
 
-在仓库根目录运行深度过滤测试。
+`ReIDEncoder` 另行加载同一份校验过的 YOLO26m-seg 权重，将过滤后的框按 BoT-SORT 的规则分组、裁剪，取倒数第二层的 512 维未归一化特征。默认只处理分数至少为 `0.1` 的框，输出列表与过滤后的框顺序一致，其余位置为 `None`。
+
+在仓库根目录运行深度过滤和 ReID 测试。
 
 ```bash
 uv run --project python/person_detection --locked --no-dev python -m unittest discover -s python/person_detection -v

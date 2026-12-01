@@ -19,18 +19,8 @@ class PersonDetections:
 
 class PersonDetector:
     def __init__(self, weights: Path, *, device: str = "cuda") -> None:
-        weights = weights.resolve(strict=True)
-        manifest = Path(__file__).with_name("weights.sha256")
-        expected_hash, _ = manifest.read_text().split()
-        digest = hashlib.sha256()
-        with weights.open("rb") as file:
-            for chunk in iter(lambda: file.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != expected_hash:
-            raise ValueError(f"权重 SHA-256 不匹配：{weights}")
-
         self._device = device
-        self._yolo = YOLO(str(weights))
+        self._yolo = load_yolo(weights)
         model = self._yolo.model
         # 沿用 RGBsort 的模型初始化顺序，保留未融合的模型和原有精度转换。
         model.fuse = lambda *args, **kwargs: model
@@ -49,3 +39,17 @@ class PersonDetector:
             # 保留模型输出的掩码尺寸，后续按旧逻辑将深度图对齐到这个尺寸。
             masks=result.masks.data if result.masks is not None else None,
         )
+
+
+def load_yolo(weights: Path) -> YOLO:
+    """检测和外观特征共用同一份校验过的权重。"""
+    weights = weights.resolve(strict=True)
+    manifest = Path(__file__).with_name("weights.sha256")
+    expected_hash, _ = manifest.read_text().split()
+    digest = hashlib.sha256()
+    with weights.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_hash:
+        raise ValueError(f"权重 SHA-256 不匹配：{weights}")
+    return YOLO(str(weights))
