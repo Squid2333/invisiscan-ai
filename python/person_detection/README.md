@@ -10,3 +10,11 @@ YOLO_AUTOINSTALL=false uv run --project python/person_detection --locked --no-de
 ```
 
 `PersonDetector.detect` 接收已经缩放的 BGR 图，按旧链路先转 RGB，再交给 Ultralytics。默认参数为人体类别 `0`、`conf=0.05`、`iou=0.80`。检测框使用缩放后的图像坐标。掩码保留模型输出尺寸和顺序，后续深度过滤会将深度图对齐到该尺寸。
+
+每条检测流创建一个 `DepthFilter`。`DepthFilterConfig(roi=(x1, y1, x2, y2))` 用原图像素坐标配置 ROI，默认 `(800, 1000, 1200, 1100)`。`roi=None` 关闭 ROI，使用默认门限 `2.9`。将 `PersonDetector.detect` 的结果、同帧 VDA 深度图和预处理的 `scale_w`、`scale_h` 交给 `DepthFilter.apply`。过滤结果带原候选索引，本帧门限和 ROI 是否有效。更换 ROI 或重连时创建新实例，从空的 ROI 历史开始。Go 侧传入相机配置安排在 2.4.8。
+
+在仓库根目录运行深度过滤测试。
+
+```bash
+uv run --project python/person_detection --locked --no-dev python -m unittest discover -s python/person_detection -v
+```
