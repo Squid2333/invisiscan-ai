@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from depth_session import DepthSession, load_vda_weights
 from preprocess import prepare_frame
 
 
@@ -17,21 +16,12 @@ def main() -> None:
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     args = parser.parse_args()
 
-    project_dir = Path(__file__).resolve().parent
-    expected_hash, _ = (project_dir / "weights.sha256").read_text().split()
-    with args.weights.open("rb") as weights:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: weights.read(1024 * 1024), b""):
-            digest.update(chunk)
-        if digest.hexdigest() != expected_hash:
-            raise SystemExit(f"权重 SHA-256 不匹配：{args.weights}")
-
-        if args.device == "cuda" and not torch.cuda.is_available():
-            raise SystemExit("CUDA 不可用")
-        weights.seek(0)
-        state_dict = torch.load(weights, map_location="cpu", weights_only=True)
+    if args.device == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("CUDA 不可用")
+    state_dict = load_vda_weights(args.weights)
 
     if args.device == "cuda":
+        # 直接运行一次 xformers 算子，同时验证 CUDA 扩展能否实际执行。
         from xformers.ops import memory_efficient_attention
 
         query = torch.randn(1, 64, 6, 64, dtype=torch.float16, device="cuda")
@@ -39,35 +29,30 @@ def main() -> None:
         if not torch.isfinite(attention).all().item():
             raise SystemExit("xformers CUDA 算子返回了非有限值")
 
-    # 此处复用旧实现验证依赖和权重，服务接入时再移植模型代码。
-    sys.path.insert(0, str(project_dir.parents[1] / "legacy" / "RGBDSort"))
-    from video_depth_anything.video_depth_stream import VideoDepthAnything
-
-    if args.device == "cpu":
-        # 旧时序模块按 xformers 是否已安装分支，CPU 试跑走已有的 PyTorch 路径。
-        from video_depth_anything.motion_module import motion_module
-
-        motion_module.XFORMERS_AVAILABLE = False
-
-    model = VideoDepthAnything(
-        encoder="vits", features=64, out_channels=[48, 96, 192, 384]
-    )
-    model.load_state_dict(state_dict)
-    model = model.to(args.device).eval()
-
+    # 固定种子，模拟 Go 发送的竖屏 BGR24 原图，方便重复验证。
     rng = np.random.default_rng(0)
     height, width = 2560, 1440
-    for frame_index in range(3):
+    frames = []
+    for _ in range(4):
         data = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8).tobytes()
-        frame = prepare_frame(data, width, height)
-        depth = model.infer_video_depth_one(
-            frame.rgb, input_size=384, device=args.device, fp32=args.device == "cpu"
-        )
-        if depth.shape != frame.bgr.shape[:2] or not np.isfinite(depth).all():
-            raise SystemExit(f"第 {frame_index + 1} 帧的深度尺寸或数值错误")
-        print(f"第 {frame_index + 1} 帧：{depth.shape} {depth.dtype}")
+        frames.append(prepare_frame(data, width, height))
+    warm_frame, *inference_frames = frames
 
-    print(f"VDA 权重校验通过，{args.device} 连续帧推理通过")
+    session = DepthSession(state_dict, warm_frame, device=args.device)
+    depths = []
+    for frame_index, frame in enumerate(inference_frames, start=1):
+        depth = session.infer(frame)
+        if depth.shape != frame.bgr.shape[:2] or depth.dtype != np.float32 or not np.isfinite(depth).all():
+            raise SystemExit(f"第 {frame_index} 帧的深度尺寸或数值错误")
+        depths.append(depth)
+        print(f"第 {frame_index} 帧：{depth.shape} {depth.dtype}")
+
+    # 模拟重连，用同一张预热图和同一张输入图核对新会话的首帧。
+    del session
+    restarted = DepthSession(state_dict, warm_frame, device=args.device)
+    np.testing.assert_allclose(restarted.infer(inference_frames[0]), depths[0], rtol=1e-5, atol=1e-6)
+
+    print(f"VDA 权重校验通过，{args.device} 连续帧推理和新会话首帧验证通过")
 
 
 if __name__ == "__main__":
