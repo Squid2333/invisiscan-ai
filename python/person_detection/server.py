@@ -3,12 +3,13 @@
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
+from typing import Callable
 
 import grpc
 import numpy as np
 
-from depth_filter import DepthFilter, DepthFilterConfig
-from detector import PersonDetector
+from depth_filter import DepthFilter, DepthFilterConfig, FilteredDetections
+from detector import PersonDetections, PersonDetector
 from gmc import SparseOptFlowGMC
 from invisiscan.v1 import common_pb2, perception_pb2, realtime_pb2, realtime_pb2_grpc
 from realtime_server import read_config, read_frame, serve, server_parser
@@ -16,11 +17,15 @@ from reid import ReIDEncoder
 
 
 class PersonDetectionService(realtime_pb2_grpc.PersonDetectionServiceServicer):
-    def __init__(self, weights: Path, device: str) -> None:
+    def __init__(
+        self, weights: Path, device: str, *,
+        observe: Callable[[int, PersonDetections, FilteredDetections], None] | None = None,
+    ) -> None:
         """启动时加载检测和 ReID 预测器，供各条流共享。"""
         self._detector = PersonDetector(weights, device=device)
         self._reid = ReIDEncoder(weights, device=device)
         self._name = weights.name
+        self._observe = observe
         # Ultralytics 的预测器跨调用复用可变状态，串行访问两套预测器。
         self._predictor_lock = Lock()
 
@@ -66,6 +71,9 @@ class PersonDetectionService(realtime_pb2_grpc.PersonDetectionServiceServicer):
                 candidates = self._detector.detect(bgr)
             detected_at = perf_counter()
             selected = depth_filter.apply(candidates, depth, scale_w=frame.scale_w, scale_h=frame.scale_h)
+            # 离线回放用原始候选定位差异，常规实时启动沿用默认空值。
+            if self._observe is not None:
+                self._observe(last_seq, candidates, selected)
             filtered_at = perf_counter()
             with self._predictor_lock:
                 features = self._reid.extract(bgr, selected)

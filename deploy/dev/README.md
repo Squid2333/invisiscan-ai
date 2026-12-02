@@ -120,3 +120,22 @@ go run -tags libavcodec ./go/cmd/pipeline -live -config config/realtime.yaml -du
 ```
 
 `depth_target` 和 `detection_target` 各自支持 Unix socket 和 TCP。使用 TCP 时，Python 的 `--listen` 和 Go 的服务地址填同一个 `127.0.0.1:端口`。用 `detection_roi: "800,1000,1200,1100"` 或环境变量 `INVISISCAN_DETECTION_ROI` 配置原图像素矩形，留空采用旧默认值，`off` 关闭 ROI。首帧用于两次 VDA 预热。检测开始后，日志里的 `handoff_bytes` 统计从深度结果转交给检测的 BGR 和 float32 深度字节。该数据经过深度到 Go、Go 到检测两段本机传输。各段 RPC 时间包含服务端计算和传输。
+
+## 同帧回归
+
+在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。
+
+```bash
+conda run -n videoDepthAnything python -m pip install --target /tmp/invisiscan-replay-grpc \
+  grpcio==1.74.0 protobuf==6.31.1
+PYTHONPATH=/tmp/invisiscan-replay-grpc YOLO_AUTOINSTALL=false \
+  conda run -n videoDepthAnything python tools/replay_perception.py \
+  testdata/perception-replay/20261201/camera.mp4 testdata/perception-replay/camera-check \
+  --frames 32 --fps 8 --reset-at 17 --invalidate-roi-at 7 8 --deterministic
+```
+
+工具只解码一次录像，再将相同的 BGR 字节按固定节拍送入两边。`seq` 是从 1 起的回放帧号，`source_index` 是从 0 起的原录像帧号。每次重置使用同一张帧预热两次，重置帧只预热。`--invalidate-roi-at` 在指定推理帧将送入过滤的 ROI 深度置为无效，原始 VDA 深度仍参与对比。可指定设备、采样帧率、ROI、随机种子和重置点。
+
+输出目录必须是新目录。先读 `summary.json` 的第一处差异与各阶段误差，再按帧号查 `legacy.jsonl`、`current.jsonl` 和 `differences.jsonl`。报告记录录像和权重哈希、库版本和容差。默认写入结构化数据及图像摘要，`--save-arrays` 可额外保存 BGR、深度和掩码数组。样本与报告放在 Git 忽略的 `testdata/`。
+
+默认保留旧入口和新服务各自的运行参数，用于识别上线参数下的差异。加 `--deterministic` 使用相同的确定性 GPU 算子，并关闭两边的 cuDNN benchmark 和 TF32，以检查算法等价。任一帧超容差时仍写完报告，命令退出码为 1。
