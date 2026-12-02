@@ -1,0 +1,4 @@
+# 本机维护通过容器内的 postgres 用户和 Unix socket。
+local   all          postgres                             peer
+# 逻辑复制按数据库名匹配，部署时将 @PEER_WG_IP@ 换成对端隧道 IP。
+host    invisiscan   invisiscan_repl   @PEER_WG_IP@/32     scram-sha-256

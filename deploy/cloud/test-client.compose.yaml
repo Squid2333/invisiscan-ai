@@ -1,0 +1,31 @@
+services:
+  wireguard:
+    build:
+      context: .
+      dockerfile: Dockerfile.wireguard-test
+      args:
+        BASE_IMAGE: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./wg0.conf:/etc/wireguard/wg0.conf:ro
+    command:
+      - bash
+      - -ec
+      - |
+        umask 077
+        wg-quick up wg0
+        trap 'wg-quick down wg0' EXIT
+        sleep infinity &
+        wait $!
+    healthcheck:
+      test: ["CMD", "ip", "address", "show", "dev", "wg0"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  postgres:
+    network_mode: service:wireguard
+    depends_on:
+      wireguard:
+        condition: service_healthy

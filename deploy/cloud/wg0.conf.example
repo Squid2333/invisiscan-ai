@@ -1,0 +1,11 @@
+# 云端使用 10.8.0.1/24，ListenPort = 51820，对端 AllowedIPs = 10.8.0.2/32。
+# A 端使用 10.8.0.2/24，AllowedIPs = 10.8.0.1/32，填写云端公网 IPv4。
+[Interface]
+Address = 10.8.0.2/24
+PrivateKey = @LOCAL_PRIVATE_KEY@
+
+[Peer]
+PublicKey = @PEER_PUBLIC_KEY@
+AllowedIPs = 10.8.0.1/32
+Endpoint = @CLOUD_PUBLIC_IPV4@:51820
+PersistentKeepalive = 25

@@ -1,0 +1,46 @@
+name: invisiscan-site
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
+    # 使用宿主机的隧道地址，数据库可以直接按对端隧道 IP 鉴权。
+    network_mode: host
+    restart: on-failure
+    environment:
+      POSTGRES_DB: invisiscan
+      POSTGRES_PASSWORD_FILE: /run/invisiscan/postgres-password
+      INVISISCAN_SITE: ${INVISISCAN_SITE:?请选择 a 或 cloud}
+    command:
+      - postgres
+      - -c
+      - listen_addresses=${WG_ADDRESS:?请设置本站隧道 IP}
+      - -c
+      - hba_file=/etc/invisiscan/pg_hba.conf
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=8
+      - -c
+      - max_wal_senders=8
+      - -c
+      - max_slot_wal_keep_size=${SLOT_WAL_LIMIT:-2GB}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./pg_hba.conf:/etc/invisiscan/pg_hba.conf:ro
+      - ./secrets:/run/invisiscan:ro
+      - ./migrations:/migrations:ro
+      - ./init-site.sh:/docker-entrypoint-initdb.d/10-invisiscan-site.sh:ro
+    healthcheck:
+      # 初始化临时实例只开 Unix socket，等正式实例也绑定隧道地址后再就绪。
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(gosu postgres psql -XAtq -U postgres -d invisiscan
+          -c "SHOW listen_addresses")" = "${WG_ADDRESS}"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres-data:
+    name: invisiscan-site-postgres-data

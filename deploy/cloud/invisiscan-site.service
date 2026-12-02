@@ -1,0 +1,16 @@
+[Unit]
+Description=Invisiscan site PostgreSQL
+Requires=docker.service
+Wants=network-online.target wg-quick@wg0.service
+After=network-online.target docker.service wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/invisiscan
+ExecStart=/usr/bin/docker compose up --detach --wait
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

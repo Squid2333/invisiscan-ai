@@ -1,0 +1,7 @@
+ARG BASE_IMAGE=pgvector/pgvector:pg16
+FROM ${BASE_IMAGE}
+
+# 开发机验证端在容器内建隧道，避免改变开发机的现有路由。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 wireguard-tools \
+    && rm -rf /var/lib/apt/lists/*
