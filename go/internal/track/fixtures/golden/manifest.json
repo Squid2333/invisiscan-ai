@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "frame_rate": 15,
+  "max_time_lost": 9,
+  "tracker_args": {
+    "track_high_thresh": 0.1,
+    "track_low_thresh": 0.1,
+    "new_track_thresh": 0.1,
+    "track_buffer": 18,
+    "match_thresh": 0.8,
+    "fuse_score": true,
+    "gmc_method": "sparseOptFlow",
+    "proximity_thresh": 0.5,
+    "appearance_thresh": 0.8,
+    "with_reid": true,
+    "model": "auto"
+  },
+  "feature_dim": 512,
+  "output_columns": [
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "track_id",
+    "score",
+    "class_id",
+    "detection_index"
+  ],
+  "legacy_entry_sha256": "c0f030dae8ed92800b3e469270f026f8ab03a2b7e9544680fe9e8186e24f5489",
+  "runtime": {
+    "python": "3.11.14",
+    "ultralytics": "8.3.229",
+    "lap": "0.5.12",
+    "numpy": "1.26.4",
+    "scipy": "1.16.3",
+    "torch": "2.1.1"
+  },
+  "cases": {
+    "threshold-lifecycle": {
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "9fbad2ce4ef7af884eb28e7d4210a443d2cf8ce6280737b1e7c2728c28a1348f",
+      "frames": 18,
+      "resets": 1,
+      "empty": 12,
+      "multi_person": 2,
+      "motion": 0,
+      "output_rows": 5,
+      "removal_frames": 2
+    },
+    "crossing-reid": {
+      "source": {
+        "kind": "synthetic"
+      },
+      "sha256": "544a54f27ab58a1af75e8a487b624e6f765e881aca87842b479b9720ae5dbe47",
+      "frames": 6,
+      "resets": 1,
+      "empty": 0,
+      "multi_person": 5,
+      "motion": 0,
+      "output_rows": 11,
+      "removal_frames": 0
+    }
+  }
+}

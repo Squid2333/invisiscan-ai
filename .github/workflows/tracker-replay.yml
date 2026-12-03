@@ -1,0 +1,25 @@
+name: BoT-SORT 黄金数据回放
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tracker-replay:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      # 只依赖 Go 和仓库中的人工序列，真实录像保存在开发机。
+      - run: go test -count=1 -v ./go/internal/track ./go/cmd/track-replay

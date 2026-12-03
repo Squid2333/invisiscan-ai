@@ -152,6 +152,11 @@ func (t *Tracker) newTrack(det candidate) *tracklet {
 // Update 处理一个跟踪帧。先匹配已确认和丢失轨迹，再用剩余检测确认新轨迹。
 // 即使没有检测，已有轨迹仍需更新位置和丢失计数。
 func (t *Tracker) Update(detections []Detection, warp Affine) FrameResult {
+	return t.update(detections, warp, nil)
+}
+
+// update 运行一帧跟踪。离线回放可在每轮分配后取得诊断数据。
+func (t *Tracker) update(detections []Detection, warp Affine, observe func(associationTrace)) FrameResult {
 	t.frame++
 	var high []candidate
 	for _, det := range detections {
@@ -179,7 +184,7 @@ func (t *Tracker) Update(detections []Detection, warp Affine) FrameResult {
 		tr.filter.applyGMC(warp)
 	}
 
-	first := associate(pool, high, matchThreshold)
+	first := associate("confirmed_or_lost", pool, high, matchThreshold, observe)
 	var activated, refound, lost, removed []*tracklet
 	for _, match := range first.matches {
 		tr := pool[match[0]]
@@ -204,7 +209,7 @@ func (t *Tracker) Update(detections []Detection, warp Affine) FrameResult {
 	for _, i := range first.cols {
 		remaining = append(remaining, high[i])
 	}
-	second := associate(unconfirmed, remaining, confirmThreshold)
+	second := associate("unconfirmed", unconfirmed, remaining, confirmThreshold, observe)
 	for _, match := range second.matches {
 		tr := unconfirmed[match[0]]
 		tr.correct(remaining[match[1]], t.frame)

@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from ultralytics.engine.results import Boxes
 from ultralytics.trackers.bot_sort import BOTSORT
+from ultralytics.trackers.utils import matching
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,7 +79,44 @@ class FrozenInputs:
         return self.warp
 
 
-def updates(inputs):
+def traced_update(tracker, boxes, image, traces):
+    """只观察当前帧的原版关联调用，保留原代价计算与 LAPJV 求解。"""
+    distances = tracker.get_dists
+    solve = matching.linear_assignment
+    orders, calls = [], []
+
+    def capture_order(tracks, detections):
+        """记录当轮矩阵的轨迹行和高分检测列各自代表谁。"""
+        orders.append({
+            "track_ids": [int(track.track_id) for track in tracks],
+            "detection_indices": [int(item.idx) for item in detections],
+        })
+        return distances(tracks, detections)
+
+    def capture_assignment(costs, thresh, *args, **kwargs):
+        """原样返回旧库分配结果，并留存用于定位的矩阵、门限和索引。"""
+        matches, rows, cols = solve(costs, thresh, *args, **kwargs)
+        calls.append({
+            "costs": costs.tolist(), "limit": thresh,
+            "matches": [[int(i), int(j)] for i, j in matches],
+            "unmatched_rows": [int(i) for i in rows],
+            "unmatched_cols": [int(j) for j in cols],
+        })
+        return matches, rows, cols
+
+    with patch.object(tracker, "get_dists", capture_order), patch.object(
+        matching, "linear_assignment", capture_assignment
+    ):
+        result = tracker.update(boxes, image, None)
+    # 中间一次是低分匹配。旧版配置下它没有检测列，Go 直接沿用未匹配轨迹。
+    if len(orders) != 2 or len(calls) != 3 or any(calls[1]["costs"]):
+        raise RuntimeError("旧版关联轮次与当前配置不匹配")
+    for stage, order, call in zip(("confirmed_or_lost", "unconfirmed"), orders, (calls[0], calls[2]), strict=True):
+        traces.append({"stage": stage, **order, **call})
+    return result
+
+
+def updates(inputs, trace_seq=None, traces=None):
     """依次执行原版 update，并观察输出及内部轨迹列表。"""
     tracker = None
     for data in inputs:
@@ -95,7 +134,11 @@ def updates(inputs):
         tracker.encoder = frozen.encode
         tracker.gmc = frozen
         # 旧版在 img 非空时应用 GMC。两个图像相关入口已经由冻结数据提供。
-        result = tracker.update(boxes, np.empty((0, 0, 3), dtype=np.uint8), None)
+        image = np.empty((0, 0, 3), dtype=np.uint8)
+        if data["seq"] == trace_seq:
+            result = traced_update(tracker, boxes, image, traces)
+        else:
+            result = tracker.update(boxes, image, None)
         if not frozen.used_warp or frozen.used_features != bool(len(frozen.high_boxes)):
             raise RuntimeError(f"跟踪器没有按预期消费输入，seq={data['seq']}")
         yield {
@@ -238,8 +281,25 @@ def verify(directory):
         print(f"{name}: {len(frames)} 帧完全一致")
 
 
+def trace_frame(directory, name, seq):
+    """从该段开头回放到指定帧，输出可与 Go 报告逐行对照的旧版代价。"""
+    manifest = json.loads((directory / "manifest.json").read_text())
+    path = directory / f"{name}.jsonl"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) or name not in manifest["cases"]:
+        raise ValueError(f"未知黄金样本：{name}")
+    if digest(path) != manifest["cases"][name]["sha256"]:
+        raise ValueError(f"黄金数据的 SHA256 已变化：{path}")
+    associations = []
+    for observed in updates((row["input"] for row in rows(path)), seq, associations):
+        if associations:
+            print(json.dumps({"name": name, "seq": seq, "expected": observed,
+                              "legacy_associations": associations}, indent=2, allow_nan=False))
+            return
+    raise ValueError(f"{name} 没有 seq={seq}")
+
+
 def main():
-    """将制作和重新回放分成可独立执行的两个命令。"""
+    """分别提供制作、回放及指定帧的关联诊断。"""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     record = commands.add_parser("record")
@@ -247,14 +307,20 @@ def main():
     record.add_argument("--perception", action="append", default=[], metavar="名称=报告目录")
     replay = commands.add_parser("verify")
     replay.add_argument("output", type=Path)
+    trace = commands.add_parser("trace")
+    trace.add_argument("output", type=Path)
+    trace.add_argument("case")
+    trace.add_argument("seq", type=int)
     args = parser.parse_args()
     for package, baseline in (("ultralytics", "8.3.229"), ("lap", "0.5.12")):
         if version(package) != baseline:
             parser.error(f"旧跟踪器要求 {package}=={baseline}，当前为 {version(package)}")
     if args.action == "record":
         run_cases(args.output, args.perception)
-    else:
+    elif args.action == "verify":
         verify(args.output)
+    else:
+        trace_frame(args.output, args.case, args.seq)
 
 
 if __name__ == "__main__":

@@ -63,8 +63,20 @@ func associationCost(t *tracklet, d candidate) float64 {
 	return min(fused, appearance)
 }
 
+// associationTrace 记录关联时的真实输入和求解结果。行列索引从零开始。
+type associationTrace struct {
+	Stage            string      `json:"stage"`
+	TrackIDs         []int       `json:"track_ids"`
+	DetectionIndices []int       `json:"detection_indices"`
+	Costs            [][]float64 `json:"costs"`
+	Limit            float64     `json:"limit"`
+	Matches          [][2]int    `json:"matches"`
+	UnmatchedRows    []int       `json:"unmatched_rows"`
+	UnmatchedCols    []int       `json:"unmatched_cols"`
+}
+
 // associate 构造轨迹行、候选框列的代价矩阵，保留两边原有顺序。
-func associate(tracks []*tracklet, detections []candidate, limit float64) assignment {
+func associate(stage string, tracks []*tracklet, detections []candidate, limit float64, observe func(associationTrace)) assignment {
 	costs := make([][]float64, len(tracks))
 	for i, tr := range tracks {
 		costs[i] = make([]float64, len(detections))
@@ -72,5 +84,21 @@ func associate(tracks []*tracklet, detections []candidate, limit float64) assign
 			costs[i][j] = associationCost(tr, det)
 		}
 	}
-	return assign(costs, len(detections), limit)
+	result := assign(costs, len(detections), limit)
+	if observe != nil {
+		trace := associationTrace{
+			Stage: stage, Costs: costs, Limit: limit,
+			TrackIDs: make([]int, len(tracks)), DetectionIndices: make([]int, len(detections)),
+			Matches: append([][2]int{}, result.matches...), UnmatchedRows: append([]int{}, result.rows...),
+			UnmatchedCols: append([]int{}, result.cols...),
+		}
+		for i, tr := range tracks {
+			trace.TrackIDs[i] = tr.id
+		}
+		for j, det := range detections {
+			trace.DetectionIndices[j] = det.index
+		}
+		observe(trace)
+	}
+	return result
 }

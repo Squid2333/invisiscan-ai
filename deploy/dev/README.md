@@ -161,3 +161,25 @@ conda run -n videoDepthAnything python tools/record_tracker_golden.py verify "$g
 每个 JSONL 文件对应一段序列。每行的 `input` 是一次跟踪更新，`expected` 是旧版输出与状态。过滤后框仍按原顺序保存，低于 0.1 的框没有 ReID 向量。二维仿射按上一帧到当前帧记录。录像的预热帧不调用跟踪器，下一次更新的 `reset` 表示重新编号。输出 `rows` 保留旧版行序与列序，最后一列索引对应当帧高分框的局部顺序。`tracked` 写入活动和未激活的轨迹，`lost_ids` 记录当前丢失列表，`removed_ids` 记录旧跟踪器截至当帧的累计移除集合。
 
 `manifest.json` 记录依赖、跟踪参数、源数据及权重摘要、每段 JSONL 摘要和覆盖统计。本轮样本保存在 `testdata/tracker-golden/20261203/`。
+
+## Go 跟踪逐帧回放
+
+在仓库根目录运行，回放只读取黄金清单和 JSONL。
+
+```bash
+golden=testdata/tracker-golden/20261203
+go run ./go/cmd/track-replay -golden "$golden"
+CGO_ENABLED=0 go test ./go/internal/track -run '^TestReplayGolden$' -count=1 -v
+```
+
+第一条命令校验样本 SHA256，逐帧比较输出顺序、ID、检测索引、激活状态、丢失及移除集合。框坐标按每一维绝对误差 `1e-3` 像素验收。报告每段的帧数、已比较的帧数和最大框坐标误差。出现分叉时，该段停在第一处差异，报告 `seq`、字段、双方当帧输出，以及 Go 的两轮关联。运行编译后的命令时，退出码 0 表示通过，1 表示结果有差异，2 表示输入或执行出错。
+
+要看旧版同帧的代价矩阵，在上一节配置的旧版环境中执行下面的命令。将 `crossing-reid` 和 `3` 替换成 Go 报告的样本名和 `seq`。
+
+```bash
+conda run -n videoDepthAnything python tools/record_tracker_golden.py trace "$golden" crossing-reid 3
+```
+
+先按 `stage` 找到同一轮，再用 `track_ids`、`detection_indices` 对齐矩阵行列，核对门限、代价和匹配。列使用当帧高分框的局部索引。`matches` 使用从零起算的矩阵行列索引。若怀疑是等代价分配，需保留首处分叉的两份矩阵并证明两种分配均合法且总代价相同，再单独登记；命令会报出该差异。
+
+GitHub Actions 运行第二条命令对应的同一套跟踪测试，使用仓库内两段共 24 帧的人工序列。完整的 84 帧与录像继续保存在本地。
