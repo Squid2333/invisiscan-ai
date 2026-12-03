@@ -139,3 +139,25 @@ PYTHONPATH=/tmp/invisiscan-replay-grpc YOLO_AUTOINSTALL=false \
 输出目录必须是新目录。先读 `summary.json` 的第一处差异与各阶段误差，再按帧号查 `legacy.jsonl`、`current.jsonl` 和 `differences.jsonl`。报告记录录像和权重哈希、库版本和容差。默认写入结构化数据及图像摘要，`--save-arrays` 可额外保存 BGR、深度和掩码数组。样本与报告放在 Git 忽略的 `testdata/`。
 
 默认保留旧入口和新服务各自的运行参数，用于识别上线参数下的差异。加 `--deterministic` 使用相同的确定性 GPU 算子，并关闭两边的 cuDNN benchmark 和 TF32，以检查算法等价。任一帧超容差时仍写完报告，命令退出码为 1。
+
+## BoT-SORT 黄金数据
+
+用开发机现有的 `videoDepthAnything` 环境作底座，将旧版 Ultralytics 和数值依赖装到临时目录。以下命令从仓库根目录执行，输出目录需是新目录。
+
+```bash
+conda run -n videoDepthAnything python -m pip install --no-deps \
+  --target /tmp/invisiscan-tracker-83229 ultralytics==8.3.229 numpy==1.26.4 lap==0.5.12
+export PYTHONPATH=/tmp/invisiscan-tracker-83229 CUDA_VISIBLE_DEVICES='' YOLO_AUTOINSTALL=false
+replay=testdata/perception-replay/20261201
+golden=testdata/tracker-golden/rebuild
+conda run -n videoDepthAnything python tools/record_tracker_golden.py record "$golden" \
+  --perception "camera=$replay/camera-deterministic" \
+  --perception "controlled=$replay/controlled-fixed"
+conda run -n videoDepthAnything python tools/record_tracker_golden.py verify "$golden"
+```
+
+工具默认生成两段人工序列。可用 `--perception 名称=报告目录` 加入 2.5 的旧侧 `legacy.jsonl`。现有 YOLO26 权重包含旧版不支持的 `Segment26`，所以录像样本使用 2.5 在 Ultralytics 8.4.37 下录好的检测框、ReID 和 GMC。黄金输出由 Ultralytics 8.3.229 的原版 `BOTSORT.update` 生成，录制和回放均可在 CPU 上执行。
+
+每个 JSONL 文件对应一段序列。每行的 `input` 是一次跟踪更新，`expected` 是旧版输出与状态。过滤后框仍按原顺序保存，低于 0.1 的框没有 ReID 向量。二维仿射按上一帧到当前帧记录。录像的预热帧不调用跟踪器，下一次更新的 `reset` 表示重新编号。输出 `rows` 保留旧版行序与列序，最后一列索引对应当帧高分框的局部顺序。`tracked` 写入活动和未激活的轨迹，`lost_ids` 记录当前丢失列表，`removed_ids` 记录旧跟踪器截至当帧的累计移除集合。
+
+`manifest.json` 记录依赖、跟踪参数、源数据及权重摘要、每段 JSONL 摘要和覆盖统计。本轮样本保存在 `testdata/tracker-golden/20261203/`。
