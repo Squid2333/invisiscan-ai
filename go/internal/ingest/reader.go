@@ -214,6 +214,7 @@ func readSession(
 				return fmt.Errorf("H.264 解码长期未输出已提交帧")
 			}
 			// SPS/PPS 等参数包没有对应的输出画面，不占用待解码帧的记录。
+			var frameSubmitted bool
 			for _, nalu := range au {
 				typ := nalu[0] & 0x1f
 				if typ >= 1 && typ <= 5 {
@@ -221,14 +222,24 @@ func readSession(
 					frameTime, source := clock.frameTime(arrival, anchor.receivedAt, ntp, pts, rate, srTimeout)
 					pending[pts] = Frame{Time: frameTime, ReceivedAt: arrival.UTC(), ClockSource: source,
 						RTPSequence: packet.SequenceNumber, RTPTimestamp: packet.Timestamp}
+					frameSubmitted = true
 					break
 				}
 			}
+			started := time.Now()
 			if err := decoder.send(au, pts); err != nil {
 				return err
 			}
+			if frameSubmitted {
+				// 解码器可能晚几次调用才输出这张画面，按 PTS 保留提交耗时。
+				frame := pending[pts]
+				frame.DecodeTime = time.Since(started)
+				pending[pts] = frame
+			}
 			for {
+				started = time.Now()
 				decodedPTS, width, height, ready, err := decoder.receive()
+				receiveTime := time.Since(started)
 				if err != nil || !ready {
 					return err
 				}
@@ -246,7 +257,9 @@ func readSession(
 					continue
 				}
 				frame.Width, frame.Height = width, height
+				started = time.Now()
 				frame.BGR, err = decoder.pixels()
+				frame.DecodeTime += receiveTime + time.Since(started)
 				if err != nil {
 					return err
 				}

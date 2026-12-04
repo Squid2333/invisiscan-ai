@@ -96,11 +96,26 @@ func runLive(ctx context.Context, cfg config.Config, logger *slog.Logger, run li
 				"handoff_mib_per_second", (float64(stats.handoffBytes)/(1<<20))/stats.lastReplyAt.Sub(stats.firstSentAt).Seconds())
 		}
 	}
+	fields = appendTiming(fields, "decode", stats.decode)
+	fields = appendTiming(fields, "handoff_overhead", stats.handoffOverhead)
+	fields = appendTiming(fields, "tracking", stats.tracking)
+	fields = appendTiming(fields, "crop", stats.crop)
+	fields = appendTiming(fields, "database_write", stats.databaseWrite)
 	logger.Info("真实流感知测量结束", fields...)
 	if err == nil && stats.responses == 0 && ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("测量期间没有收到有效的感知响应")
 	}
 	return err
+}
+
+// appendTiming 只输出有样本的环节，并注明各自的平均值分母。
+func appendTiming(fields []any, name string, timing durationStats) []any {
+	if timing.samples == 0 {
+		return fields
+	}
+	return append(fields, name+"_samples", timing.samples,
+		name+"_mean_ms", durationMS(timing.total)/float64(timing.samples),
+		name+"_max_ms", durationMS(timing.max))
 }
 
 // durationMS 把 Go 的 Duration 换成毫秒浮点数，纯粹是为了日志里好看、好比较。

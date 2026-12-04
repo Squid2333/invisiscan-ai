@@ -45,13 +45,14 @@ func runRealtimeTracked(ctx context.Context, cfg config.Config, source frameSour
 	state.fsm.bodies = bodies
 
 	stats, err := runScheduledWith(ctx, cfg, source, open, logger, state.consume)
-	if err != nil {
-		return stats, err
+	if err == nil {
+		// 普通退出时把缓冲的点和图写完。运行失败时，留给下次启动的恢复流程。
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err = state.fsm.closeEvent(shutdown, "shutdown", "shutdown")
 	}
-	// 普通退出时把缓冲的点和图写完。运行失败时，留给下次启动的恢复流程。
-	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	return stats, state.fsm.closeEvent(shutdown, "shutdown", "shutdown")
+	stats.tracking, stats.crop, stats.databaseWrite = state.fsm.tracking, state.fsm.crop, state.fsm.databaseWrite
+	return stats, err
 }
 
 // realtimeFSM 区分普通事件边界与推理时序中断。前者保留跟踪器，后者重建。

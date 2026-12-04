@@ -139,6 +139,37 @@ INVISISCAN_DATABASE_URL='postgres://invisiscan:invisiscan@127.0.0.1:54329/invisi
 INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline -run '^TestRealtimeFSMPostgres$' -count=1 -v
 ```
 
+### 实时重启恢复与耗时
+
+在仓库根目录运行。按上文启动两条真实感知服务，并准备一条能持续输出人体检测的 H.264 RTSP 流。下面用 3.4 的受控多人录像复跑 3.5。录像保存在本地 `testdata/`，其 SHA-256 为 `de5e397c7fc798cdb2023736c5492a006f774bcbd401bd783a453c4f510f9b5c`。
+
+在单独终端用 Go 依赖自带的 RTSP 示例启动一个仅本机可访问的 TCP 中继。
+
+```bash
+relay_dir=$(mktemp -d)
+gortsplib_dir=$(go list -m -f '{{.Dir}}' github.com/bluenviron/gortsplib/v4)
+sed -e 's/":8554"/"127.0.0.1:18554"/' -e '/^\s*UDPRT/d' -e '/^\s*Multicast/d' \
+  "$gortsplib_dir/examples/server/main.go" > "$relay_dir/main.go"
+go run "$relay_dir/main.go"
+```
+
+在另一终端将录像循环转码并发布。
+
+```bash
+ffmpeg -nostdin -hide_banner -loglevel error -stream_loop -1 -re \
+  -i testdata/perception-replay/20261201/controlled.mp4 -map 0:v:0 -an \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -tune zerolatency -g 25 -bf 0 \
+  -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/controlled
+```
+
+在第三个终端执行验收。需要 Docker、`rg`、Python 3，以及 Go 构建 `libavcodec` 标签所需的 FFmpeg 开发库。若感知服务用了其他地址，可设置 `INVISISCAN_DEPTH_TARGET` 和 `INVISISCAN_DETECTION_TARGET`。
+
+```bash
+bash tools/verify_realtime_recovery.sh rtsp://127.0.0.1:18554/controlled
+```
+
+脚本新建隔离 PostgreSQL，等确认轨迹和人体图落库后向本次启动的 Go 进程发送 `SIGKILL`。它核对相机锁释放和重获、轨迹和事件恢复、其他相机数据，以及重启后 35 秒的分段耗时。日志、`recovery.txt` 和裁剪图保存在该次 `testdata/realtime-recovery/run.*` 目录。耗时记录来自 `after.log` 的「真实流感知测量结束」一行。
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。

@@ -180,6 +180,12 @@ func (s *realtimeStreams) exchange(frame *pb.FrameRequest, maxBytes int) (frameE
 		return stats, fmt.Errorf("检测回包与帧 %d 不匹配", frame.FrameSeq)
 	}
 	stats.detectionComputeMS = float64(result.GetTimings().GetTotalMs())
+	// 两次 RPC 墙钟耗时扣掉服务端记录的处理耗时，剩余包含传输、编解码和调度。
+	if depth.GetTimings() != nil && result.GetTimings() != nil {
+		compute := time.Duration((stats.depthComputeMS + stats.detectionComputeMS) * float64(time.Millisecond))
+		stats.handoffOverhead = stats.depthRPC + stats.detectionRPC - compute
+		stats.hasHandoffTiming = true
+	}
 	stats.detections = uint64(len(result.Detections))
 	stats.result = result
 	return stats, nil

@@ -62,15 +62,16 @@ type trackState struct {
 // eventFSM 就是这台状态机本身：喂它一帧，它负责决定事件开不开、哪条轨迹该确认、哪条该收尾。
 // 它只会被一条协程一帧一帧地调（mock.go 里按帧号顺序调），不会同时进来两帧，所以内部没有加锁。
 type eventFSM struct {
-	store    *store.Store
-	cfg      config.Config
-	logger   *slog.Logger
-	tracker  tracker
-	cameraID int64
-	replayID string
-	bodies   *bodyWriter
-	event    *eventState
-	tracks   map[int32]*trackState
+	store                         *store.Store
+	cfg                           config.Config
+	logger                        *slog.Logger
+	tracker                       tracker
+	cameraID                      int64
+	replayID                      string
+	bodies                        *bodyWriter
+	event                         *eventState
+	tracks                        map[int32]*trackState
+	tracking, crop, databaseWrite durationStats
 }
 
 // newEventFSM 建一台新的状态机。刚建好时手里既没有事件、也没有任何轨迹，
@@ -119,7 +120,9 @@ func (f *eventFSM) step(ctx context.Context, frame *invisiscanv1.FrameRequest, r
 		}
 	}
 
+	started := time.Now()
 	observations, removed := f.tracker.Update(result)
+	f.tracking.observe(time.Since(started))
 	frameTime := result.FrameTime.AsTime()
 	if f.event != nil && !f.event.replayed {
 		// 这一遍是重复回放，库里已经有了，就不再记点，只让时间线继续往下走。
@@ -195,7 +198,10 @@ func (f *eventFSM) record(ctx context.Context, obs observation, frameTime time.T
 	track.count++
 	track.lastSeen = frameTime
 	if f.bodies != nil {
-		if pixels := cropBody(image, point); pixels != nil {
+		started := time.Now()
+		pixels := cropBody(image, point)
+		f.crop.observe(time.Since(started))
+		if pixels != nil {
 			crop := bodyCrop{seq: point.Seq, pixels: pixels}
 			if track.id == 0 {
 				track.crops = append(track.crops, crop)
@@ -219,6 +225,8 @@ func (f *eventFSM) record(ctx context.Context, obs observation, frameTime time.T
 	if err != nil {
 		return err
 	}
+	// JPEG 回执已收齐，这段计时只覆盖数据库调用。
+	started := time.Now()
 	created, err := f.store.CreateConfirmedTrack(ctx, store.ConfirmedTrack{
 		EventUUID: f.event.uuid.String(), TrackUUID: track.uuid, CameraID: f.cameraID, TrackerID: obs.ID,
 		StartedAt: track.points[0].FrameTime, ClockSource: string(track.clockSource), Points: track.points, Images: images,
@@ -226,6 +234,7 @@ func (f *eventFSM) record(ctx context.Context, obs observation, frameTime time.T
 	if err != nil {
 		return fmt.Errorf("confirm tracker ID %d: %w", obs.ID, err)
 	}
+	f.databaseWrite.observe(time.Since(started))
 	if f.event.id == 0 {
 		f.logger.Info("event opened", "camera_id", f.cameraID, "event_id", created.EventID)
 	}
@@ -253,9 +262,11 @@ func (f *eventFSM) flush(ctx context.Context, track *trackState) error {
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	if err := f.store.AppendTrackBatch(ctx, track.id, track.points, images); err != nil {
 		return fmt.Errorf("flush points for track %d: %w", track.id, err)
 	}
+	f.databaseWrite.observe(time.Since(started))
 	track.points = track.points[:0]
 	track.receipts = track.receipts[:0]
 	return nil
@@ -275,7 +286,11 @@ func (f *eventFSM) endTrack(ctx context.Context, track *trackState, reason strin
 			return err
 		}
 	}
+	started := time.Now()
 	_, err := f.store.EndTrack(ctx, track.id, "confirmed", reason, track.lastSeen)
+	if err == nil {
+		f.databaseWrite.observe(time.Since(started))
+	}
 	return err
 }
 
@@ -294,9 +309,11 @@ func (f *eventFSM) closeEvent(ctx context.Context, eventReason, trackReason stri
 		f.tracks[id] = nil
 	}
 	if f.event.id != 0 {
+		started := time.Now()
 		if _, err := f.store.CloseEvent(ctx, f.event.id, eventReason); err != nil {
 			return err
 		}
+		f.databaseWrite.observe(time.Since(started))
 		f.logger.Info("event closed", "event_id", f.event.id, "reason", eventReason)
 	}
 	f.event = nil

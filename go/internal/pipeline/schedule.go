@@ -30,7 +30,8 @@ type frameSlot struct {
 	mu          sync.Mutex
 	pending     queuedFrame // 当前待发的那一帧；seq 为 0 表示槽是空的
 	decoded     uint64      // 一共放进来过多少帧
-	overwritten uint64      // 其中有多少帧还没被取走就被新帧盖掉了
+	decode      durationStats
+	overwritten uint64 // 其中有多少帧还没被取走就被新帧盖掉了
 }
 
 // offer 放一帧进来。拉流每解出一帧就调一次，所以绝不能阻塞：拿到锁、覆盖、走人。
@@ -38,6 +39,9 @@ func (s *frameSlot) offer(frame ingest.Frame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.decoded++
+	if frame.DecodeTime > 0 {
+		s.decode.observe(frame.DecodeTime)
+	}
 	if s.pending.seq != 0 {
 		s.overwritten++
 	}
@@ -68,16 +72,20 @@ func (s *frameSlot) take(session uint64) (queuedFrame, bool) {
 // 测试里换成假源就能把调度逻辑单独跑起来，不需要摄像头和 FFmpeg。
 type frameSource func(context.Context, func(ingest.Frame)) error
 
-// durationStats 就是累计值 + 最大值两个数，专门给报告用（平均看整体，最大看抖动）。
+// durationStats 记录样本数、累计值和最大值，各环节可独立计算平均耗时。
 type durationStats struct {
-	total time.Duration
-	max   time.Duration
+	samples uint64
+	total   time.Duration
+	max     time.Duration
 }
 
 // observe 累加一次耗时并更新最大值，供结束时计算平均值和峰值。
 func (s *durationStats) observe(value time.Duration) {
+	if s.samples == 0 || value > s.max {
+		s.max = value
+	}
+	s.samples++
 	s.total += value
-	s.max = max(s.max, value)
 }
 
 // scheduleStats 是整轮运行攒下来的账本，循环结束后交给 RunLive 打日志。
@@ -99,6 +107,8 @@ type scheduleStats struct {
 	rpc                                durationStats
 	depthRPC                           durationStats
 	detectionRPC                       durationStats
+	decode, handoffOverhead            durationStats
+	tracking, crop, databaseWrite      durationStats
 	depthComputeMS, detectionComputeMS float64
 	detections                         uint64
 	handoffBytes                       uint64
@@ -113,6 +123,8 @@ type frameExchangeStats struct {
 	depthComputeMS, detectionComputeMS float64
 	detections                         uint64
 	handoffBytes                       uint64
+	handoffOverhead                    time.Duration
+	hasHandoffTiming                   bool
 	warmedUp                           bool
 	result                             *invisiscanv1.FrameResult
 }
@@ -165,6 +177,7 @@ func runScheduledWith(ctx context.Context, cfg config.Config, source frameSource
 	cancel()
 	sourceErr := <-sourceDone
 	stats.decoded, stats.overwritten = slot.decoded, slot.overwritten
+	stats.decode = slot.decode
 	stats.pending = slot.pending.seq != 0
 	stats.elapsed = time.Since(started)
 	if sourceErr != nil {
@@ -283,6 +296,9 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 		stats.lastReplyAt = time.Now()
 		stats.payloadBytes += uint64(len(frame.Image.Data))
 		stats.handoffBytes += stages.handoffBytes
+		if stages.hasHandoffTiming {
+			stats.handoffOverhead.observe(stages.handoffOverhead)
+		}
 		stats.depthRPC.observe(stages.depthRPC)
 		stats.detectionRPC.observe(stages.detectionRPC)
 		stats.depthComputeMS += stages.depthComputeMS
