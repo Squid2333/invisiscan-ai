@@ -1,0 +1,8 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  用中文编写提案、设计、任务和验收记录。
+  docs/IMPLEMENTATION_STAGES.md 记录阶段和进度，docs/ARCHITECTURE.md 与 docs/DATA_MODEL.md 定义跨阶段约定。
+  涉及算法迁移时沿用旧链路语义，验收引用可复现的测试和实测结果。
+  现场录像、权重和生成的回归数据留在 Git 忽略目录。
