@@ -121,6 +121,24 @@ go run -tags libavcodec ./go/cmd/pipeline -live -config config/realtime.yaml -du
 
 `depth_target` 和 `detection_target` 各自支持 Unix socket 和 TCP。使用 TCP 时，Python 的 `--listen` 和 Go 的服务地址填同一个 `127.0.0.1:端口`。用 `detection_roi: "800,1000,1200,1100"` 或环境变量 `INVISISCAN_DETECTION_ROI` 配置原图像素矩形，留空采用旧默认值，`off` 关闭 ROI。首帧用于两次 VDA 预热。检测开始后，日志里的 `handoff_bytes` 统计从深度结果转交给检测的 BGR 和 float32 深度字节。该数据经过深度到 Go、Go 到检测两段本机传输。各段 RPC 时间包含服务端计算和传输。
 
+### 实时跟踪与写库
+
+要在双服务模式下启用事件和轨迹写入，配置 A 侧 PostgreSQL 的 `database_url` 和已启用的 `camera_id`。例如用开发库验证时，可在两个感知服务就绪后运行：
+
+```bash
+INVISISCAN_DATABASE_URL='postgres://invisiscan:invisiscan@127.0.0.1:54329/invisiscan_a?sslmode=disable' \
+  INVISISCAN_CAMERA_ID=1 INVISISCAN_BLOB_ROOT=runtime/invisiscan-blobs \
+  go run -tags libavcodec ./go/cmd/pipeline -live -config config/realtime.yaml -duration 45s
+```
+
+事件按过滤后检测框数开关，轨迹按 BoT-SORT 已激活的输出计数，首次达到 3 次时写入轨迹和此前的点。人体小图从同一帧的原分辨率 BGR 裁剪，按 `tracks/{track_uuid}/body/{seq:05d}.jpg` 保存到 `blob_root`，图像键和对应轨迹点一并登记。检测或 RTSP 会话重建后，下一条有效响应开始新的跟踪状态，之前的事件和轨迹按最后输出时间收尾。
+
+未配置 `database_url` 的双服务模式用于只测实时链路。以下命令使用独立 PostgreSQL 容器验收包含遮挡、误检和跨事件轨迹的固定序列：
+
+```bash
+INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline -run '^TestRealtimeFSMPostgres$' -count=1 -v
+```
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。

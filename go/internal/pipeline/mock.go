@@ -9,6 +9,7 @@ import (
 
 	invisiscanv1 "github.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1"
 	"github.com/Squid2333/invisiscan-ai/go/internal/config"
+	"github.com/Squid2333/invisiscan-ai/go/internal/ingest"
 	"github.com/Squid2333/invisiscan-ai/go/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -60,8 +61,7 @@ func (s mockFrames) frame(seq uint64) *invisiscanv1.FrameRequest {
 	}
 }
 
-// mockTracker 是按左右半幅分道的确定性桩，不是真正的跟踪器。
-// 场景里每半幅最多一个人，用通道号当 ID 就能与检测返回顺序无关；阶段三会换成 BOTSORT。
+// mockTracker 按左右半幅生成固定 ID，供阶段一的确定性数据库回放继续使用。
 type mockTracker struct {
 	lastSeen [2]uint64
 }
@@ -130,7 +130,7 @@ func RunMock(ctx, startup context.Context, cfg config.Config, pool *pgxpool.Pool
 		return err
 	}
 
-	fsm := newEventFSM(session.Store, cfg, logger, &mockTracker{})
+	fsm := newEventFSM(session.Store, cfg, logger, &mockTracker{}, cfg.MockCameraID, cfg.MockReplayID)
 	// 帧时间是从本次回放起点算的模拟 RTCP 时间线，只在建源时锚定一次。
 	source := newMockFrames(time.Now().UTC(), width, height)
 	logger.Info("mock replay started", "camera_id", cfg.MockCameraID, "perception_target", cfg.PerceptionTarget)
@@ -157,7 +157,7 @@ func RunMock(ctx, startup context.Context, cfg config.Config, pool *pgxpool.Pool
 		}
 		// 用脱离取消的 context 完成本次写库，收到停止信号时不截断事务。
 		writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		err = fsm.step(writeCtx, frame, result)
+		err = fsm.step(writeCtx, frame, result, ingest.ClockRTCP)
 		cancelWrite()
 		if err != nil {
 			return fmt.Errorf("persist frame %d: %w", seq, err)

@@ -2,6 +2,10 @@ instance_id: dev-realtime
 rtsp_url: rtsp://127.0.0.1:8554/live-raw
 depth_target: unix:///tmp/invisiscan-depth.sock
 detection_target: unix:///tmp/invisiscan-detection.sock
+# 设置 database_url 后启用实时跟踪写库。camera_id 必须是 A 库中已启用的相机。
+# 下列值也可通过 INVISISCAN_DATABASE_URL、INVISISCAN_CAMERA_ID、INVISISCAN_BLOB_ROOT 覆盖。
+camera_id: 1
+blob_root: runtime/invisiscan-blobs
 # 原图像素 x1,y1,x2,y2。留空使用旧默认值，off 关闭 ROI。
 detection_roi: ""
 perception_max_fps: 8

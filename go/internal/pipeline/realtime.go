@@ -181,6 +181,7 @@ func (s *realtimeStreams) exchange(frame *pb.FrameRequest, maxBytes int) (frameE
 	}
 	stats.detectionComputeMS = float64(result.GetTimings().GetTotalMs())
 	stats.detections = uint64(len(result.Detections))
+	stats.result = result
 	return stats, nil
 }
 

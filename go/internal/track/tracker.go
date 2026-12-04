@@ -5,10 +5,11 @@ import "slices"
 
 const (
 	// 旧版用 display_fps=15 和 track_buffer=18 计算丢失期。
-	maxTimeLost      = 15 * 18 / 30
-	trackThreshold   = float32(0.1)
-	matchThreshold   = 0.8
-	confirmThreshold = 0.7
+	maxTimeLost = 15 * 18 / 30
+	// MinDetectionScore 同时决定跟踪候选和输出行的高分框索引。
+	MinDetectionScore = float32(0.1)
+	matchThreshold    = 0.8
+	confirmThreshold  = 0.7
 )
 
 // Box 用推理图像的连续坐标存放 x1、y1、x2、y2。
@@ -161,7 +162,7 @@ func (t *Tracker) update(detections []Detection, warp Affine, observe func(assoc
 	var high []candidate
 	for _, det := range detections {
 		// 旧版高低门限同为 0.1，第二阶段低分候选恒为空。
-		if det.Score >= trackThreshold {
+		if det.Score >= MinDetectionScore {
 			high = append(high, newCandidate(det, len(high)))
 		}
 	}

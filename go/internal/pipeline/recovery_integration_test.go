@@ -161,7 +161,8 @@ func TestPostgresCrashRecovery(t *testing.T) {
 	}
 }
 
-func startRecoveryServices(t *testing.T, ctx context.Context, root string) (*url.URL, *pgxpool.Pool, string) {
+// startRecoveryPostgres 启动一个独立测试库，供恢复和实时 FSM 测试复用。
+func startRecoveryPostgres(t *testing.T, ctx context.Context, root string) (*url.URL, *pgxpool.Pool) {
 	t.Helper()
 	pg := runRecoveryContainer(t, ctx, testcontainers.ContainerRequest{
 		Image: "pgvector/pgvector:pg16",
@@ -191,7 +192,13 @@ func startRecoveryServices(t *testing.T, ctx context.Context, root string) (*url
 			t.Fatalf("apply %s: %v", name, err)
 		}
 	}
+	return dsn, pool
+}
 
+// startRecoveryServices 在测试库之外启动用于旧 mock 回放的 Python 服务。
+func startRecoveryServices(t *testing.T, ctx context.Context, root string) (*url.URL, *pgxpool.Pool, string) {
+	t.Helper()
+	dsn, pool := startRecoveryPostgres(t, ctx, root)
 	// 构建目录只放 Dockerfile 用到的 Python 源码和已检入的生成文件。
 	buildDir := t.TempDir()
 	for _, pattern := range []string{"python/perception/*", "python/gen/invisiscan/v1/*.py"} {

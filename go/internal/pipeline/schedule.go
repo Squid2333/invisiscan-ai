@@ -114,6 +114,7 @@ type frameExchangeStats struct {
 	detections                         uint64
 	handoffBytes                       uint64
 	warmedUp                           bool
+	result                             *invisiscanv1.FrameResult
 }
 
 // scheduledExchange 等一帧的感知往返结束后返回统计。
@@ -122,10 +123,13 @@ type scheduledExchange func(*invisiscanv1.FrameRequest) (frameExchangeStats, err
 // scheduledOpener 为指定 RTSP 会话建流，返回逐帧调用函数和关流函数。
 type scheduledOpener func(context.Context, uint64) (scheduledExchange, context.CancelFunc, error)
 
+// scheduledConsumer 接收已配对的有效结果和同帧原图。epoch 在每次成功重建 RPC 后递增。
+type scheduledConsumer func(context.Context, *invisiscanv1.FrameRequest, *invisiscanv1.FrameResult, ingest.ClockSource, uint64) error
+
 // runScheduled 通过早期 Perceive 接口运行同一套最新帧调度。
 func runScheduled(ctx context.Context, cfg config.Config, source frameSource,
 	client invisiscanv1.PerceptionServiceClient, logger *slog.Logger) (scheduleStats, error) {
-	return runScheduledWith(ctx, cfg, source, legacyScheduledOpener(cfg, client, logger), logger)
+	return runScheduledWith(ctx, cfg, source, legacyScheduledOpener(cfg, client, logger), logger, nil)
 }
 
 // legacyScheduledOpener 把单条 Perceive 流接到通用调度器，每次调用只往返一帧。
@@ -145,7 +149,7 @@ func legacyScheduledOpener(cfg config.Config, client invisiscanv1.PerceptionServ
 // runScheduledWith 并行拉流和调度，拉流端持续把最新帧放进单槽。
 // 调度结束后先取消拉流，再等待拉流端退出并读取槽的最终计数。
 func runScheduledWith(ctx context.Context, cfg config.Config, source frameSource,
-	open scheduledOpener, logger *slog.Logger) (scheduleStats, error) {
+	open scheduledOpener, logger *slog.Logger, consume scheduledConsumer) (scheduleStats, error) {
 	started := time.Now()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -157,7 +161,7 @@ func runScheduledWith(ctx context.Context, cfg config.Config, source frameSource
 		cancel()
 	}()
 
-	stats, err := dispatchFrames(runCtx, cfg, slot, open, logger)
+	stats, err := dispatchFrames(runCtx, cfg, slot, open, logger, consume)
 	cancel()
 	sourceErr := <-sourceDone
 	stats.decoded, stats.overwritten = slot.decoded, slot.overwritten
@@ -177,7 +181,7 @@ func runScheduledWith(ctx context.Context, cfg config.Config, source frameSource
 // RTSP 重连后建新会话。双服务模式中任一 RPC 中断时也一起重建两条流，
 // 并取当时最新的帧重新预热。
 func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
-	open scheduledOpener, logger *slog.Logger) (scheduleStats, error) {
+	open scheduledOpener, logger *slog.Logger, consume scheduledConsumer) (scheduleStats, error) {
 	var stats scheduleStats
 	var exchange scheduledExchange
 	var closeStream context.CancelFunc
@@ -187,6 +191,7 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 		}
 	}()
 	var activeSession uint64
+	var epoch uint64
 	// 帧间隔向上取整：除以 8 得 125ms 正好；万一是 7 或 9 fps，向上取整能保证不超过配置上限。
 	period := (time.Second + time.Duration(cfg.PerceptionMaxFPS) - 1) / time.Duration(cfg.PerceptionMaxFPS)
 	// 初始为 0 的定时器会立刻触发一次，让第一帧不用干等一个周期。
@@ -222,6 +227,7 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 				return stats, err
 			}
 			activeSession = session
+			epoch++
 		}
 		// 建流也可能耗时，等服务就绪后再取帧；若此时源已重连，重新建流。
 		queued, ok := slot.take(activeSession)
@@ -284,6 +290,11 @@ func dispatchFrames(ctx context.Context, cfg config.Config, slot *frameSlot,
 		stats.detections += stages.detections
 		stats.slotWait.observe(started.Sub(queued.at))
 		stats.rpc.observe(stats.lastReplyAt.Sub(started))
+		if consume != nil {
+			if err := consume(ctx, frame, stages.result, queued.frame.ClockSource, epoch); err != nil {
+				return stats, fmt.Errorf("处理帧 %d 的事件与轨迹: %w", frame.FrameSeq, err)
+			}
+		}
 		// 下一拍从“实际发送时刻”开始算，而不是从上一次定时的时刻。
 		// 这样慢请求结束后不会补发一串积攒的节拍，帧率只会降、不会突然冲高。
 		timer.Reset(max(0, time.Until(started.Add(period))))

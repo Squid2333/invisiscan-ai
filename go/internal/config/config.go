@@ -15,12 +15,14 @@ import (
 
 // Config 是全程序的配置。它有“两套用法”：
 //   - mock 回放：要数据库地址，要跟踪阈值、回放 ID 这些；
-//   - 真实拉流：要 rtsp_url 和限帧参数，但不写库，不需要数据库。
+//   - 真实拉流：要 rtsp_url 和限帧参数。配置数据库时，双服务路径同时写入事件和轨迹。
 //
 // 两条路要的字段不一样，所以入口分成 Load 和 LoadLive，校验也各管一摊。
 type Config struct {
 	InstanceID       string        `koanf:"instance_id"`
 	DatabaseURL      string        `koanf:"database_url"`
+	CameraID         int64         `koanf:"camera_id"` // 实时写库使用的相机 ID。
+	BlobRoot         string        `koanf:"blob_root"` // 本地人体裁剪图的存储根目录。
 	RTSPURL          string        `koanf:"rtsp_url"`
 	PerceptionTarget string        `koanf:"perception_target"`
 	DepthTarget      string        `koanf:"depth_target"`
@@ -49,7 +51,7 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// LoadLive 读真实拉流要用的配置，比 Load 少查数据库、多查两样：
+// LoadLive 读真实拉流配置，只有启用写库时才校验数据库和状态机参数：
 //   - rtsp_url 必须是 rtsp:// 或 rtsps:// 且带主机名，不然连不上；
 //   - perception_max_fps 必须能换算出正的帧间隔，否则定时器会变成 0 间隔空转。
 func LoadLive(path string) (Config, error) {
@@ -76,6 +78,14 @@ func LoadLive(path string) (Config, error) {
 	if cfg.PerceptionMaxFPS <= 0 || cfg.PerceptionMaxFPS > int(time.Second) {
 		return Config{}, fmt.Errorf("perception_max_fps must permit a positive frame interval")
 	}
+	if cfg.DatabaseURL != "" {
+		if cfg.DepthTarget == "" || cfg.CameraID <= 0 || strings.TrimSpace(cfg.BlobRoot) == "" {
+			return Config{}, fmt.Errorf("live persistence requires both realtime targets, a positive camera_id and blob_root")
+		}
+		if err := cfg.validatePersistence(); err != nil {
+			return Config{}, err
+		}
+	}
 	return cfg, nil
 }
 
@@ -101,7 +111,10 @@ func load(path string) (Config, error) {
 
 	// 帧数取自 legacy/RGBDSort/sort.py。深度平滑系数取自
 	// legacy/RGBDSort/RGBsort.py 的 update_track_depth_cache。
-	cfg := Config{PerceptionMaxFPS: 8, InferenceTimeout: 30 * time.Second, MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8}
+	cfg := Config{
+		PerceptionMaxFPS: 8, InferenceTimeout: 30 * time.Second, CameraID: 1, BlobRoot: "runtime/invisiscan-blobs",
+		MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8,
+	}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
@@ -117,15 +130,23 @@ func (c Config) Validate() error {
 	if c.PerceptionTarget == "" {
 		return fmt.Errorf("perception_target is required")
 	}
+	if c.MockCameraID <= 0 {
+		return fmt.Errorf("mock_camera_id must be positive")
+	}
+	if strings.TrimSpace(c.MockReplayID) == "" {
+		return fmt.Errorf("mock_replay_id must not be empty")
+	}
+	return c.validatePersistence()
+}
+
+// validatePersistence 校验 mock 和实时 FSM 共用的数据库及状态机参数。
+func (c Config) validatePersistence() error {
 	parsed, err := url.Parse(c.DatabaseURL)
 	if err != nil || parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" || parsed.Host == "" {
 		return fmt.Errorf("database_url must be a PostgreSQL URL")
 	}
-	if c.MockCameraID <= 0 || c.MinTrackFrames <= 0 || c.MaxAbsentFrames <= 0 {
-		return fmt.Errorf("mock_camera_id, min_track_frames and max_absent_frames must be positive")
-	}
-	if strings.TrimSpace(c.MockReplayID) == "" {
-		return fmt.Errorf("mock_replay_id must not be empty")
+	if c.MinTrackFrames <= 0 || c.MaxAbsentFrames <= 0 {
+		return fmt.Errorf("min_track_frames and max_absent_frames must be positive")
 	}
 	if !(c.DepthEMAAlpha >= 0 && c.DepthEMAAlpha <= 1) {
 		return fmt.Errorf("depth_ema_alpha must be between 0 and 1")

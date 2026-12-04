@@ -127,6 +127,8 @@ func TestRealtimeScheduleRebuildsBothStreams(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
+	var consumed uint64
+	epochs := map[uint64]bool{}
 	stats, err := runScheduledWith(ctx, cfg, func(ctx context.Context, offer func(ingest.Frame)) error {
 		ticker := time.NewTicker(4 * time.Millisecond)
 		defer ticker.Stop()
@@ -135,16 +137,25 @@ func TestRealtimeScheduleRebuildsBothStreams(t *testing.T) {
 			case <-ctx.Done():
 				return nil
 			case <-ticker.C:
-				offer(ingest.Frame{SessionID: 1, Time: time.Unix(1, seq).UTC(), Width: 1, Height: 1, BGR: []byte{1, 2, 3}})
+				offer(ingest.Frame{SessionID: 1, Time: time.Unix(1, seq).UTC(), Width: 1, Height: 1,
+					BGR: []byte{1, 2, 3}, ClockSource: ingest.ClockRTCP})
 			}
 		}
-	}, open, logger)
+	}, open, logger, func(_ context.Context, frame *pb.FrameRequest, result *pb.FrameResult, clock ingest.ClockSource, epoch uint64) error {
+		if result == nil || !sameFrame(frame, result.FrameSeq, result.FrameTime) ||
+			len(frame.Image.Data) != 3 || clock != ingest.ClockRTCP {
+			t.Fatalf("FSM 回调未收到同帧原图、检测回包和时钟来源：%v %v %s", frame, result, clock)
+		}
+		consumed++
+		epochs[epoch] = true
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if depth.connections.Load() != 2 || detection.connections.Load() != 2 ||
 		stats.rpcReconnects != 1 || stats.warmups != 2 || stats.responses < 2 ||
-		stats.handoffBytes != 7*stats.responses {
+		stats.handoffBytes != 7*stats.responses || consumed != stats.responses || epochs[1] || !epochs[2] {
 		t.Fatalf("未能重建两个流并恢复同帧转交: %+v, depth=%d detection=%d",
 			stats, depth.connections.Load(), detection.connections.Load())
 	}

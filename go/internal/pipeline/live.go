@@ -33,6 +33,7 @@ func RunLive(ctx context.Context, cfg config.Config, client invisiscanv1.Percept
 	})
 }
 
+// RunRealtime 启动两条实时感知流。配置本地数据库时，调度器把结果交给跟踪和事件状态机。
 func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	depth, err := NewPerceptionConnection(cfg.DepthTarget, cfg.MaxMessageBytes)
 	if err != nil {
@@ -50,10 +51,14 @@ func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) er
 		return err
 	}
 	return runLive(ctx, cfg, logger, func(ctx context.Context, source frameSource) (scheduleStats, error) {
-		return runScheduledWith(ctx, cfg, source, open, logger)
+		if cfg.DatabaseURL != "" {
+			return runRealtimeTracked(ctx, cfg, source, open, logger)
+		}
+		return runScheduledWith(ctx, cfg, source, open, logger, nil)
 	})
 }
 
+// runLive 适配真实采集源，并在运行结束时记录调度统计。
 func runLive(ctx context.Context, cfg config.Config, logger *slog.Logger, run liveRunner) error {
 	source := func(ctx context.Context, offer func(ingest.Frame)) error {
 		return ingest.Run(ctx, cfg.RTSPURL, ingest.Options{

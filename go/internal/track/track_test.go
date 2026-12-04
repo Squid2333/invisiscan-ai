@@ -88,8 +88,8 @@ func TestAssociationCosts(t *testing.T) {
 func TestTrackerLifecycle(t *testing.T) {
 	var tracker Tracker
 	step := func(detections ...Detection) FrameResult { return tracker.Update(detections, identity) }
-	low := testDetection(50, math.Nextafter32(trackThreshold, 0))
-	person := testDetection(0, trackThreshold)
+	low := testDetection(50, math.Nextafter32(MinDetectionScore, 0))
+	person := testDetection(0, MinDetectionScore)
 	// 低分框排在原始输入第一位，跟踪输出的索引仍从保留的第一个高分框算起。
 	if got := step(low, person).Tracks; len(got) != 1 || got[0].ID != 1 || got[0].DetectionIndex != 0 {
 		t.Fatalf("第 1 帧门限或索引错误：%+v", got)

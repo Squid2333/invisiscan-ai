@@ -37,6 +37,7 @@ type ConfirmedTrack struct {
 	StartedAt   time.Time
 	ClockSource string
 	Points      []Point
+	Images      []TrackImage
 }
 
 // ConfirmedTrackResult 是建完之后还回来的两个编号：事件 ID 和轨迹 ID。
@@ -134,6 +135,9 @@ func (s *Store) CreateConfirmedTrack(ctx context.Context, in ConfirmedTrack) (ou
 			return out, err
 		}
 	}
+	if err = copyTrackImages(ctx, tx, out.TrackID, in.Images); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, fmt.Errorf("commit confirmed track: %w", err)
 	}
@@ -149,6 +153,11 @@ func (s *Store) CreateConfirmedTrack(ctx context.Context, in ConfirmedTrack) (ou
 // 如果轨迹已经被结束掉了，更新会命中 0 行，这里就直接返回 ErrNotFound 并回滚，
 // 保证不会把点写进一条已经关掉的轨迹里。
 func (s *Store) AppendTrackPoints(ctx context.Context, trackID int64, points []Point) error {
+	return s.AppendTrackBatch(ctx, trackID, points, nil)
+}
+
+// AppendTrackBatch 在同一事务内追加轨迹点和对应裁剪图的对象键。
+func (s *Store) AppendTrackBatch(ctx context.Context, trackID int64, points []Point, images []TrackImage) error {
 	tx, err := s.database.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin append track points: %w", err)
@@ -166,6 +175,9 @@ func (s *Store) AppendTrackPoints(ctx context.Context, trackID int64, points []P
 		return ErrNotFound
 	}
 	if err := copyTrackPoints(ctx, tx, trackID, points); err != nil {
+		return err
+	}
+	if err := copyTrackImages(ctx, tx, trackID, images); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

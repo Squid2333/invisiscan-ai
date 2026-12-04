@@ -198,7 +198,7 @@ func (f goldenFrame) trackerInput(featureDim int) ([]Detection, Affine, error) {
 		if len(det.Box) != 4 || det.Score < 0 || det.Score > 1 {
 			return nil, warp, fmt.Errorf("第 %d 个检测框或分数无效", i)
 		}
-		if det.Score >= trackThreshold {
+		if det.Score >= MinDetectionScore {
 			nonzero := slices.ContainsFunc(det.ReID, func(value float32) bool { return value != 0 })
 			if len(det.ReID) != featureDim || !nonzero {
 				return nil, warp, fmt.Errorf("第 %d 个高分框的 ReID 向量无效", i)

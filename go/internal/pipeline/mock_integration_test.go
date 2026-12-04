@@ -11,6 +11,7 @@ import (
 
 	invisiscanv1 "github.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1"
 	"github.com/Squid2333/invisiscan-ai/go/internal/config"
+	"github.com/Squid2333/invisiscan-ai/go/internal/ingest"
 	"github.com/Squid2333/invisiscan-ai/go/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -77,7 +78,7 @@ func TestMockRealtimePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{MockCameraID: cameraID, MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8}
-	fsm := newEventFSM(s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), &mockTracker{})
+	fsm := newEventFSM(s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), &mockTracker{}, cfg.MockCameraID, cfg.MockReplayID)
 	source := newMockFrames(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), width, height)
 	frameTime := func(seq uint64) time.Time { return source.frame(seq).FrameTime.AsTime() }
 
@@ -88,7 +89,7 @@ func TestMockRealtimePostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := fsm.step(ctx, frame, result); err != nil {
+		if err := fsm.step(ctx, frame, result, ingest.ClockRTCP); err != nil {
 			t.Fatalf("step frame %d: %v", seq, err)
 		}
 		switch seq {
