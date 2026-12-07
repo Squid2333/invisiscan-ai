@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package invisiscan.v1;
+
+import "invisiscan/v1/perception.proto";
+
+option go_package = "github.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1";
+
+// TrajectoryClassificationService 独立运行轨迹分类，每次调用携带完整轨迹。
+service TrajectoryClassificationService {
+  rpc ClassifyTrajectory(ClassifyTrajectoryRequest) returns (ClassifyTrajectoryResponse);
+}
+
+// BodySegmentationService 按请求顺序对人体裁剪图分割，每个结果对应一张输入。
+service BodySegmentationService {
+  rpc SegmentBodies(SegmentBodiesRequest) returns (SegmentBodiesResponse);
+}

@@ -41,6 +41,7 @@ type PostTrackResult struct {
 	CategoryConfidence *float32
 	CategoryProbs      []byte
 	Persist            func(context.Context, *Store) error
+	Cleanup            func() // 阶段提交或放弃后清理暂存文件。
 }
 
 // ClaimPostTrack 原子领取一条可执行轨迹。没有可领取项时返回 ErrNotFound。

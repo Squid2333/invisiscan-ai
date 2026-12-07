@@ -37,6 +37,10 @@ type Config struct {
 	MinTrackFrames   int32         `koanf:"min_track_frames"`
 	MaxAbsentFrames  int           `koanf:"max_absent_frames"`
 	DepthEMAAlpha    float64       `koanf:"depth_ema_alpha"`
+
+	ClassificationTarget string        `koanf:"classification_target"`
+	SegmentationTarget   string        `koanf:"segmentation_target"`
+	PostTrackTimeout     time.Duration `koanf:"post_track_timeout"`
 }
 
 // Load 读 mock 回放要用的配置：通用字段之外，还要求数据库和跟踪参数齐全。
@@ -74,6 +78,9 @@ func LoadLive(path string) (Config, error) {
 	}
 	if cfg.DepthTarget != "" && cfg.InferenceTimeout <= 0 {
 		return Config{}, fmt.Errorf("inference_timeout must be positive")
+	}
+	if cfg.ClassificationTarget != "" && cfg.SegmentationTarget != "" && cfg.PostTrackTimeout <= 0 {
+		return Config{}, fmt.Errorf("post_track_timeout must be positive")
 	}
 	if cfg.PerceptionMaxFPS <= 0 || cfg.PerceptionMaxFPS > int(time.Second) {
 		return Config{}, fmt.Errorf("perception_max_fps must permit a positive frame interval")
@@ -113,7 +120,8 @@ func load(path string) (Config, error) {
 	// legacy/RGBDSort/RGBsort.py 的 update_track_depth_cache。
 	cfg := Config{
 		PerceptionMaxFPS: 8, InferenceTimeout: 30 * time.Second, CameraID: 1, BlobRoot: "runtime/invisiscan-blobs",
-		MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8,
+		PostTrackTimeout: 90 * time.Second,
+		MockCameraID:     1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8,
 	}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)

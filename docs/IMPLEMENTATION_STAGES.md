@@ -191,6 +191,11 @@
    ```
 
 2. **移植分类与分割。** 分别启动 LSTM `TrajectoryClassificationService` 和 yolo11m-seg `BodySegmentationService`。从 `track_points` 重建旧 txt 的坐标和深度语义，按旧阈值处理少于 5 点、预处理不足 15 步和低于 0.3 的结果。全部类别都做分割；图像按稳定对象键写入，状态推进在产物完成之后。
+
+   **4.2 回归（2026-12-07）。** 用相同的 14、15、26 点 TXT 序列，对照旧 LSTM 的预处理张量、类别、置信度和类别概率。另用受控分数测试 0.3 边界。从 3.4 受控 RTSP 裁剪产物中抽取 5 张 JPEG，在 RTX 4060 Ti 上比较旧 `save_segs` 和新服务，有效序号和 JPEG 字节一致。
+
+   **4.2 已通过。** 用两套锁定的 Python 3.10.19 环境复跑，分类为 Torch 2.1.1 CPU，分割为 Torch 2.1.1 CUDA 12.1 和 Ultralytics 8.4.37。用隔离 PostgreSQL、受控轨迹点和历史人体 JPEG 经两条真实 RPC 试跑，20 点轨迹判为 `outdoor`（0.999455），写入 5 张分割 JPEG 后进入 `pending_reid`，4 点轨迹直接进入 `discarded`。预热后同一有掩码 JPEG 重复处理 48 次，分 3 批，分割 RPC 合计约 0.32 秒。用受控回包验证三种类别的数据库状态以及中断重试，同一分割图只登记一次。[启动与复跑命令](../deploy/dev/README.md#轨迹分类与人体分割)
+
 3. **拆分人脸服务与底库计算。** MTCNN 对齐、FaceXFormer + DSL-FIQA 质量评分和 AdaFace 特征分别部署为 `FaceAlignmentService`、`FaceQualityService`、`FaceEmbeddingService`。每个服务独立锁定依赖。参考本地 Conda `DSL-FIQA`（Python 3.7.16、torch 1.13.1+cu117、torchvision 0.14.1+cu117、facenet-pytorch 2.5.3），按各自推理入口裁剪依赖，质量服务保留实际用到的 `einops`、`pyhocon` 和仓库自带的 timm 代码。换特征模型时按模型标识重算底库模板，再切换线上识别。A 轮询新模板并写 `face_embeddings`，失败记录原因和次数。按 `DATA_MODEL.md` 的脚本流程迁移旧 `pictures` BLOB。[AdaFace 推理入口](https://github.com/mk-minchul/AdaFace/blob/master/inference.py) · [DSL-FIQA 上游依赖](https://github.com/DSL-FIQA/DSL-FIQA/blob/main/requirements.txt)
 4. **实现识别判定。** Go 按旧 `compute_user` 规则对所有 ready 模板打分；按 `0.35`/`0.349` 两轮阈值、质量优选与 `0.15` 入库下限决定 matched、enrolled、unmatched 或 no_face。自动注册 subject/template/embedding、识别日志和领域事件在一个事务中写入；靠唯一约束保证重试不重复注册。Fay 通知不在本阶段实现。
 5. **回放与故障测试。** 用已有轨迹目录和旧识别记录回放，分类、人脸对齐、特征、得分、最终身份分别比；包含没有人脸、提特征失败、低质量陌生人、多个模板和身份合并/停用。对分割写完、状态更新前和注册事务提交前后分别中断，检查重放结果。

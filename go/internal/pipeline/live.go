@@ -50,10 +50,14 @@ func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	postTrack, closePostTrack, err := configuredPostTrack(cfg)
+	if err != nil {
+		return err
+	}
+	defer closePostTrack()
 	return runLive(ctx, cfg, logger, func(ctx context.Context, source frameSource) (scheduleStats, error) {
 		if cfg.DatabaseURL != "" {
-			// 实际算法分阶段接入，暂不启用后处理阶段。
-			return runRealtimeTracked(ctx, cfg, source, open, logger, postTrackOptions{})
+			return runRealtimeTracked(ctx, cfg, source, open, logger, postTrack)
 		}
 		return runScheduledWith(ctx, cfg, source, open, logger, nil)
 	})

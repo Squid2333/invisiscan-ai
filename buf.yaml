@@ -4,6 +4,11 @@ modules:
 lint:
   use:
     - STANDARD
+  ignore_only:
+    # 旧聚合服务和新的独立服务复用同一份消息契约。
+    RPC_REQUEST_RESPONSE_UNIQUE:
+      - proto/invisiscan/v1/perception.proto
+      - proto/invisiscan/v1/post_track.proto
 breaking:
   use:
     - FILE

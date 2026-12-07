@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/Squid2333/invisiscan-ai/go/internal/store"
@@ -32,6 +33,7 @@ func (p postTrackPolicy) retryDelay(previousFailures int32) time.Duration {
 // postTrackOptions 将本轮启用的阶段和策略交给实时入口。
 type postTrackOptions struct {
 	handlers    map[string]postTrackHandler
+	classifier  *trackClassification
 	reidEnabled bool
 	policy      postTrackPolicy
 }
@@ -47,6 +49,13 @@ type postTrackWorker struct {
 
 // newPostTrackWorker 为已归属的相机构建一个 worker，实际处理器随各阶段接入。
 func newPostTrackWorker(queue *store.Store, cameraID int64, workerID string, options postTrackOptions) *postTrackWorker {
+	if options.classifier != nil {
+		options.handlers = maps.Clone(options.handlers)
+		if options.handlers == nil {
+			options.handlers = make(map[string]postTrackHandler)
+		}
+		options.handlers["ended"] = options.classifier.handler(queue)
+	}
 	return &postTrackWorker{
 		queue: queue, cameraID: cameraID, workerID: workerID, options: options, wake: make(chan struct{}, 1),
 	}
@@ -111,26 +120,33 @@ func (w *postTrackWorker) drain(ctx context.Context, stages store.PostTrackStage
 		if err != nil {
 			return err
 		}
-		taskCtx, cancel := context.WithDeadline(ctx, deadline)
-		result, failure := w.options.handlers[lease.Status](taskCtx, lease)
-		cancel()
-		if ctx.Err() != nil {
-			return nil
-		}
-		if failure == nil {
-			err = w.queue.CompletePostTrack(ctx, lease, result)
-			// 阶段产物写入失败已回滚，仍由当前租约记录失败并退避。
-			var resultErr *store.PostTrackResultError
-			if errors.As(err, &resultErr) {
-				failure = resultErr
-			}
-		}
-		if failure != nil {
-			err = w.queue.FailPostTrack(ctx, lease, failure, policy.retryDelay(lease.Attempts), policy.maxAttempts)
-		}
-		if err != nil && !errors.Is(err, store.ErrPostTrackLeaseLost) {
+		if err := w.handleClaim(ctx, lease, deadline); err != nil && !errors.Is(err, store.ErrPostTrackLeaseLost) {
 			return err
 		}
 	}
 	return nil
+}
+
+// handleClaim 控制单次处理期限，并在提交、失败和取消时统一清理暂存产物。
+func (w *postTrackWorker) handleClaim(ctx context.Context, lease store.PostTrackLease, deadline time.Time) error {
+	taskCtx, cancel := context.WithDeadline(ctx, deadline)
+	result, failure := w.options.handlers[lease.Status](taskCtx, lease)
+	cancel()
+	if result.Cleanup != nil {
+		defer result.Cleanup()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if failure == nil {
+		err := w.queue.CompletePostTrack(ctx, lease, result)
+		// 阶段产物写入失败已回滚，仍由当前租约记录失败并退避。
+		var resultErr *store.PostTrackResultError
+		if !errors.As(err, &resultErr) {
+			return err
+		}
+		failure = resultErr
+	}
+	policy := w.options.policy
+	return w.queue.FailPostTrack(ctx, lease, failure, policy.retryDelay(lease.Attempts), policy.maxAttempts)
 }

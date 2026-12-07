@@ -170,6 +170,48 @@ bash tools/verify_realtime_recovery.sh rtsp://127.0.0.1:18554/controlled
 
 脚本新建隔离 PostgreSQL，等确认轨迹和人体图落库后向本次启动的 Go 进程发送 `SIGKILL`。它核对相机锁释放和重获、轨迹和事件恢复、其他相机数据，以及重启后 35 秒的分段耗时。日志、`recovery.txt` 和裁剪图保存在该次 `testdata/realtime-recovery/run.*` 目录。耗时记录来自 `after.log` 的「真实流感知测量结束」一行。
 
+### 轨迹分类与人体分割
+
+两个服务由各自的 Python 3.10 锁文件安装。分类使用 CPU；分割使用 CUDA，调试时也可传 `--device cpu`。权重来自旧链路的本地权重归档，恢复方式见 [权重说明](../../legacy/WEIGHTS.md)。在仓库根目录检查文件：
+
+```bash
+(cd legacy/RGBDSort/weights && sha256sum -c ../../../python/trajectory_classification/weights.sha256)
+(cd legacy/RGBDSort/weights && sha256sum -c ../../../python/body_segmentation/weights.sha256)
+```
+
+在两个终端各运行一个服务：
+
+```bash
+PYTHONPATH=python:python/gen OMP_NUM_THREADS=1 uv run --project python/trajectory_classification --locked --no-dev \
+  python python/trajectory_classification/server.py --listen unix:/tmp/invisiscan-classification.sock \
+  --weights legacy/RGBDSort/weights/lstm.pth --norm legacy/RGBDSort/weights/lstm_norm.npz \
+  --labels legacy/RGBDSort/weights/lstm_labels.json
+```
+
+```bash
+PYTHONPATH=python:python/gen YOLO_AUTOINSTALL=false uv run --project python/body_segmentation --locked --no-dev \
+  python python/body_segmentation/server.py --listen unix:/tmp/invisiscan-segmentation.sock \
+  --weights legacy/RGBDSort/weights/yolo11m-seg.pt
+```
+
+按「实时跟踪与写库」配置 A 本地库和裁剪图根目录。在启动 pipeline 的终端设定 `INVISISCAN_CLASSIFICATION_TARGET=unix:///tmp/invisiscan-classification.sock` 和 `INVISISCAN_SEGMENTATION_TARGET=unix:///tmp/invisiscan-segmentation.sock`。两者配齐后才认领 `ended` 轨迹。`INVISISCAN_POST_TRACK_TIMEOUT` 默认 90 秒，租约多留 10 秒用于发布和写库。失败按 2 秒起步退避，最大间隔 1 分钟，第 5 次失败后置为 `failed`。
+
+分割 JPEG 保存在 A 本地的 `tracks/{track_uuid}/seg/{seq:05d}.jpg`。验证同输入回归时，可把 `INVISISCAN_SEG_TEST_IMAGES` 指向 3.4 验收产生的某个 `body/` 目录：
+
+```bash
+PYTHONPATH=python:python/gen OMP_NUM_THREADS=1 uv run --project python/trajectory_classification --locked --no-dev \
+  python -m unittest discover -s python/trajectory_classification -v
+PYTHONPATH=python:python/gen YOLO_AUTOINSTALL=false uv run --project python/body_segmentation --locked --no-dev \
+  python -m unittest discover -s python/body_segmentation -v
+```
+
+保持两条 RPC 可用并设置上面的服务地址，把 `INVISISCAN_TRACK_TEST_BODY` 指向其中一张经真实模型验证有掩码的 JPEG。下列命令使用隔离 PostgreSQL 复跑后处理，不需要启动实时检测或相机：
+
+```bash
+INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline \
+  -run '^TestTrackClassification(Postgres|RealServices)$' -count=1 -v
+```
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。
