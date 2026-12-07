@@ -182,6 +182,14 @@
 **目标：** 完成“轨迹结束 → 分类 → 分割 → 人脸识别/陌生人注册”，并能安全重试。
 
 1. **接通任务认领。** `tracks` 上按 `next_attempt_at`、`locked_until` 做 `SKIP LOCKED` 租约，channel 只负责唤醒；任务失败按约定退避，到上限进入 `failed`。先验证同一轨迹由两个 worker 竞争、租约过期重领和进程重启续做。
+
+   **4.1 验收（2026-12-04）。** 在隔离 PostgreSQL 16 上用可控处理器验证了两个 worker 对同一轨迹的竞争、按相机和阶段过滤、失效租约的回写保护、指数退避与失败上限。实时测试覆盖轨迹正常结束后的唤醒、启动恢复后的首次扫描，以及通知遗漏时的定时扫描。独立子进程已提交分类结果并领取下一阶段租约后，发送 `SIGKILL`。新进程在旧租约到期后从 `classified` 续做，原分类产物保留一份。生产积压轨迹在对应算法处理器接入后开始消费。
+
+   ```bash
+   INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline \
+     -run '^(TestPostTrackStore|TestPostTrackWorker|TestPostTrackWorkerRestart|TestRealtimeFSMPostgres)$' -count=1 -v
+   ```
+
 2. **移植分类与分割。** 分别启动 LSTM `TrajectoryClassificationService` 和 yolo11m-seg `BodySegmentationService`。从 `track_points` 重建旧 txt 的坐标和深度语义，按旧阈值处理少于 5 点、预处理不足 15 步和低于 0.3 的结果。全部类别都做分割；图像按稳定对象键写入，状态推进在产物完成之后。
 3. **拆分人脸服务与底库计算。** MTCNN 对齐、FaceXFormer + DSL-FIQA 质量评分和 AdaFace 特征分别部署为 `FaceAlignmentService`、`FaceQualityService`、`FaceEmbeddingService`。每个服务独立锁定依赖。参考本地 Conda `DSL-FIQA`（Python 3.7.16、torch 1.13.1+cu117、torchvision 0.14.1+cu117、facenet-pytorch 2.5.3），按各自推理入口裁剪依赖，质量服务保留实际用到的 `einops`、`pyhocon` 和仓库自带的 timm 代码。换特征模型时按模型标识重算底库模板，再切换线上识别。A 轮询新模板并写 `face_embeddings`，失败记录原因和次数。按 `DATA_MODEL.md` 的脚本流程迁移旧 `pictures` BLOB。[AdaFace 推理入口](https://github.com/mk-minchul/AdaFace/blob/master/inference.py) · [DSL-FIQA 上游依赖](https://github.com/DSL-FIQA/DSL-FIQA/blob/main/requirements.txt)
 4. **实现识别判定。** Go 按旧 `compute_user` 规则对所有 ready 模板打分；按 `0.35`/`0.349` 两轮阈值、质量优选与 `0.15` 入库下限决定 matched、enrolled、unmatched 或 no_face。自动注册 subject/template/embedding、识别日志和领域事件在一个事务中写入；靠唯一约束保证重试不重复注册。Fay 通知不在本阶段实现。

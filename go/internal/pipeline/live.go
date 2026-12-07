@@ -52,7 +52,8 @@ func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) er
 	}
 	return runLive(ctx, cfg, logger, func(ctx context.Context, source frameSource) (scheduleStats, error) {
 		if cfg.DatabaseURL != "" {
-			return runRealtimeTracked(ctx, cfg, source, open, logger)
+			// 实际算法分阶段接入，暂不启用后处理阶段。
+			return runRealtimeTracked(ctx, cfg, source, open, logger, postTrackOptions{})
 		}
 		return runScheduledWith(ctx, cfg, source, open, logger, nil)
 	})

@@ -72,6 +72,7 @@ type eventFSM struct {
 	event                         *eventState
 	tracks                        map[int32]*trackState
 	tracking, crop, databaseWrite durationStats
+	trackEnded                    func() // 轨迹结束提交后唤醒后处理 worker。
 }
 
 // newEventFSM 建一台新的状态机。刚建好时手里既没有事件、也没有任何轨迹，
@@ -287,9 +288,12 @@ func (f *eventFSM) endTrack(ctx context.Context, track *trackState, reason strin
 		}
 	}
 	started := time.Now()
-	_, err := f.store.EndTrack(ctx, track.id, "confirmed", reason, track.lastSeen)
+	ended, err := f.store.EndTrack(ctx, track.id, "confirmed", reason, track.lastSeen)
 	if err == nil {
 		f.databaseWrite.observe(time.Since(started))
+		if ended && f.trackEnded != nil {
+			f.trackEnded()
+		}
 	}
 	return err
 }

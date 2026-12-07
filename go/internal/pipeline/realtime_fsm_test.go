@@ -81,7 +81,7 @@ func TestRealtimeFSMPostgres(t *testing.T) {
 		cfg := scriptedConfig(dsn.String(), camera, t.TempDir(), 20)
 		data := realtimeSamples()
 		var eventID int64
-		runScriptedFSM(t, ctx, cfg, data, func(seq uint64) {
+		runScriptedFSM(t, ctx, cfg, data, postTrackOptions{}, func(seq uint64) {
 			switch seq {
 			case 2, 5:
 				if got := readReplayRows(t, ctx, pool, camera); got != (replayRows{}) {
@@ -125,7 +125,7 @@ func TestRealtimeFSMPostgres(t *testing.T) {
 		b := personResult(100, .95, 3, []float32{0, 1})
 		one, both := []*pb.Detection{a}, []*pb.Detection{a, b}
 		data := []([]*pb.Detection){one, one, one, nil, nil, one, one, one, both, both, both, both}
-		runScriptedFSM(t, ctx, cfg, data, func(seq uint64) {
+		runScriptedFSM(t, ctx, cfg, data, postTrackOptions{}, func(seq uint64) {
 			if seq == 9 {
 				if got := readReplayRows(t, ctx, pool, camera); got != (replayRows{events: 1, tracks: 1, points: 3, ended: 1}) {
 					t.Fatalf("恢复输出的旧 ID 不应跨事件新增记录：%+v", got)
@@ -178,7 +178,7 @@ func personResult(x, score, depth float32, feature []float32) *pb.Detection {
 }
 
 // runScriptedFSM 让调度器逐帧消费脚本。每次取走才发下一张，避免测试被限帧覆盖。
-func runScriptedFSM(t *testing.T, ctx context.Context, cfg config.Config, data [][]*pb.Detection, inspect func(uint64)) {
+func runScriptedFSM(t *testing.T, ctx context.Context, cfg config.Config, data [][]*pb.Detection, options postTrackOptions, inspect func(uint64)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -212,7 +212,7 @@ func runScriptedFSM(t *testing.T, ctx context.Context, cfg config.Config, data [
 			}}, nil
 		}, func() {}, nil
 	}
-	stats, err := runRealtimeTracked(ctx, cfg, source, open, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stats, err := runRealtimeTracked(ctx, cfg, source, open, slog.New(slog.NewTextHandler(io.Discard, nil)), options)
 	if err != nil || stats.responses != uint64(len(data)) || stats.overwritten != 0 {
 		t.Fatalf("实时调度未消费完整脚本：%+v，%v", stats, err)
 	}

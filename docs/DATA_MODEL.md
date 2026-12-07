@@ -71,7 +71,7 @@ domain_events、pipeline_heartbeats：独立的追加表，不与上面的表建
 
 `tracks` 对应旧 `person_tracks`：`id`、`uuid`、`event_id`、`camera_id`、`tracker_id`（跟踪器内的整数 ID，仅用于调试追溯，不唯一）、`started_at`、`ended_at`、`frame_count`、`status`、`end_reason`（`lost` 跟踪器正常移除 / `recovered` 崩溃恢复截断 / `shutdown` 优雅退出时强制结束）、`clock_source`（`rtcp` / `fallback_local`，取首帧的时间来源）、`category`、`category_confidence`、`category_probs jsonb`、`last_error`、`attempts`、`next_attempt_at`、`locked_by`、`locked_until`、`created_at`、`updated_at`。
 
-`next_attempt_at`、`locked_by`、`locked_until` 用于 post-track 任务认领：worker 用 `SELECT ... FOR UPDATE SKIP LOCKED` 取 `next_attempt_at <= now()` 且没有被锁（`locked_until` 为空或已过期）的轨迹，写上自己的 `locked_by` 和租约到期时间。失败时 `attempts` 加一，`next_attempt_at` 按指数退避推后，到上限置 `failed`。任务状态和轨迹状态在同一个事务里更新，这是任务队列放在 A 本地库的原因。
+`next_attempt_at`、`locked_by`、`locked_until` 用于 post-track 任务认领。worker 用 `SELECT ... FOR UPDATE SKIP LOCKED` 取归属相机内已到下次尝试时间、租约为空或已过期、且有对应处理器的轨迹，写入该次认领的唯一标识和租约到期时间。处理失败时释放租约，给当前阶段的 `attempts` 加一，按有上限的指数退避推后 `next_attempt_at`，到最大尝试次数时置 `failed`。阶段成功时，结果、轨迹状态和租约在同一事务提交，下一阶段从零次失败开始计数。提交时检查认领标识、阶段和租约有效期。
 
 `status` 取值 `confirmed` / `ended` / `discarded` / `classified` / `pending_reid` / `identified` / `done` / `failed`。`identified` 是 indoor 轨迹识别完成，`done` 是 pass 轨迹的终态，`failed` 表示 post-track 处理重试 `attempts` 次后仍失败，错误写在 `last_error`，不再自动重投。旧链路的 `tentative` 阶段不落库（见架构文档第 5 节），因此表里不会出现该状态，也就不需要旧链路的"插入后再删除短轨迹"路径。
 

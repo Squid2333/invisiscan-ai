@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -15,7 +16,7 @@ import (
 
 // runRealtimeTracked 在真实调度循环里启用写库。锁和所有写入使用同一连接。
 func runRealtimeTracked(ctx context.Context, cfg config.Config, source frameSource, open scheduledOpener,
-	logger *slog.Logger) (scheduleStats, error) {
+	logger *slog.Logger, options postTrackOptions) (scheduleStats, error) {
 	startup, stopStartup := context.WithTimeout(ctx, cfg.StartupTimeout)
 	defer stopStartup()
 	pool, err := pgxpool.New(startup, cfg.DatabaseURL)
@@ -31,7 +32,7 @@ func runRealtimeTracked(ctx context.Context, cfg config.Config, source frameSour
 	if _, _, err := session.EnabledCameraDimensions(startup, cfg.CameraID); err != nil {
 		return scheduleStats{}, fmt.Errorf("查找已启用的相机 %d: %w", cfg.CameraID, err)
 	}
-	recovery, err := session.Reconcile(startup, false)
+	recovery, err := session.Reconcile(startup, options.reidEnabled)
 	if err != nil {
 		return scheduleStats{}, err
 	}
@@ -43,6 +44,19 @@ func runRealtimeTracked(ctx context.Context, cfg config.Config, source frameSour
 	defer bodies.close()
 	state := realtimeFSM{fsm: newEventFSM(session.Store, cfg, logger, &botSortTracker{}, cfg.CameraID, "")}
 	state.fsm.bodies = bodies
+	// Reconcile 已提交。worker 用连接池的独立连接立即扫描，该相机的实时连接继续负责写点。
+	worker := newPostTrackWorker(store.New(pool), cfg.CameraID, cfg.InstanceID, options)
+	state.fsm.trackEnded = worker.notify
+	ctx, stopWorker := context.WithCancel(ctx)
+	defer stopWorker()
+	workerDone := make(chan error, 1)
+	go func() {
+		err := worker.run(ctx)
+		workerDone <- err
+		if err != nil {
+			stopWorker()
+		}
+	}()
 
 	stats, err := runScheduledWith(ctx, cfg, source, open, logger, state.consume)
 	if err == nil {
@@ -52,7 +66,8 @@ func runRealtimeTracked(ctx context.Context, cfg config.Config, source frameSour
 		err = state.fsm.closeEvent(shutdown, "shutdown", "shutdown")
 	}
 	stats.tracking, stats.crop, stats.databaseWrite = state.fsm.tracking, state.fsm.crop, state.fsm.databaseWrite
-	return stats, err
+	stopWorker()
+	return stats, errors.Join(err, <-workerDone)
 }
 
 // realtimeFSM 区分普通事件边界与推理时序中断。前者保留跟踪器，后者重建。
