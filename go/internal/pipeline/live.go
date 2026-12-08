@@ -50,7 +50,7 @@ func RunRealtime(ctx context.Context, cfg config.Config, logger *slog.Logger) er
 	if err != nil {
 		return err
 	}
-	postTrack, closePostTrack, err := configuredPostTrack(cfg)
+	postTrack, closePostTrack, err := configuredPostTrack(ctx, cfg)
 	if err != nil {
 		return err
 	}

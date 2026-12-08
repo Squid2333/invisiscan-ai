@@ -34,6 +34,7 @@ func (p postTrackPolicy) retryDelay(previousFailures int32) time.Duration {
 type postTrackOptions struct {
 	handlers    map[string]postTrackHandler
 	classifier  *trackClassification
+	recognition *faceRecognition
 	reidEnabled bool
 	policy      postTrackPolicy
 }
@@ -49,12 +50,17 @@ type postTrackWorker struct {
 
 // newPostTrackWorker 为已归属的相机构建一个 worker，实际处理器随各阶段接入。
 func newPostTrackWorker(queue *store.Store, cameraID int64, workerID string, options postTrackOptions) *postTrackWorker {
-	if options.classifier != nil {
+	if options.classifier != nil || options.recognition != nil {
 		options.handlers = maps.Clone(options.handlers)
 		if options.handlers == nil {
 			options.handlers = make(map[string]postTrackHandler)
 		}
-		options.handlers["ended"] = options.classifier.handler(queue)
+		if options.classifier != nil {
+			options.handlers["ended"] = options.classifier.handler(queue)
+		}
+		if options.recognition != nil {
+			options.handlers["classified"] = options.recognition.handler(queue)
+		}
 	}
 	return &postTrackWorker{
 		queue: queue, cameraID: cameraID, workerID: workerID, options: options, wake: make(chan struct{}, 1),

@@ -41,6 +41,18 @@ type Config struct {
 	ClassificationTarget string        `koanf:"classification_target"`
 	SegmentationTarget   string        `koanf:"segmentation_target"`
 	PostTrackTimeout     time.Duration `koanf:"post_track_timeout"`
+
+	FaceRecognitionEnabled bool    `koanf:"face_recognition_enabled"`
+	FaceAlignmentTarget    string  `koanf:"face_alignment_target"`
+	FaceEmbeddingTarget    string  `koanf:"face_embedding_target"`
+	FaceQualityTarget      string  `koanf:"face_quality_target"`
+	FaceModel              string  `koanf:"face_model"`
+	MatchThreshold         float32 `koanf:"match_threshold"`
+	EnrollThreshold        float32 `koanf:"enroll_threshold"`
+	EnrollMinQuality       float32 `koanf:"enroll_min_quality"`
+	FaceTemplateBucket     string  `koanf:"face_template_bucket"`
+	FaceS3Endpoint         string  `koanf:"face_s3_endpoint"`
+	FaceS3PathStyle        bool    `koanf:"face_s3_path_style"`
 }
 
 // Load 读 mock 回放要用的配置：通用字段之外，还要求数据库和跟踪参数齐全。
@@ -93,7 +105,34 @@ func LoadLive(path string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if cfg.FaceRecognitionEnabled {
+		if err := cfg.validateFaceRecognition(); err != nil {
+			return Config{}, err
+		}
+	}
 	return cfg, nil
+}
+
+// validateFaceRecognition 在注册室内处理器前检查推理和模板桶配置。
+func (c Config) validateFaceRecognition() error {
+	if c.DatabaseURL == "" || c.PostTrackTimeout <= 0 {
+		return fmt.Errorf("启用人脸识别需要本地数据库和正数 post_track_timeout")
+	}
+	if strings.TrimSpace(c.FaceAlignmentTarget) == "" || strings.TrimSpace(c.FaceEmbeddingTarget) == "" ||
+		strings.TrimSpace(c.FaceQualityTarget) == "" || strings.TrimSpace(c.FaceModel) == "" || strings.TrimSpace(c.FaceTemplateBucket) == "" {
+		return fmt.Errorf("启用人脸识别需要三个 RPC 端点、模型名和模板桶")
+	}
+	if !(0 <= c.EnrollThreshold && c.EnrollThreshold <= c.MatchThreshold && c.MatchThreshold <= 1 &&
+		0 <= c.EnrollMinQuality && c.EnrollMinQuality <= 1) {
+		return fmt.Errorf("人脸识别阈值必须在 0 到 1 之间，二轮阈值不得高于首轮阈值")
+	}
+	if c.FaceS3Endpoint != "" {
+		endpoint, err := url.Parse(c.FaceS3Endpoint)
+		if err != nil || endpoint.Host == "" || endpoint.User != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+			return fmt.Errorf("face_s3_endpoint 必须是 HTTP 或 HTTPS 地址")
+		}
+	}
+	return nil
 }
 
 // load 只干“合并”这一件事：默认值 ← 配置文件 ← INVISISCAN_ 开头的环境变量，
@@ -121,7 +160,9 @@ func load(path string) (Config, error) {
 	cfg := Config{
 		PerceptionMaxFPS: 8, InferenceTimeout: 30 * time.Second, CameraID: 1, BlobRoot: "runtime/invisiscan-blobs",
 		PostTrackTimeout: 90 * time.Second,
-		MockCameraID:     1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8,
+		// 两轮相似度与最低登记质量沿用旧 AdaFace redis_comsumer.py 和 utils.py。
+		FaceModel: "adaface_ir50_ms1mv2", MatchThreshold: .35, EnrollThreshold: .349, EnrollMinQuality: .15,
+		MockCameraID: 1, MockReplayID: "default", MinTrackFrames: 3, MaxAbsentFrames: 20, DepthEMAAlpha: 0.8,
 	}
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)

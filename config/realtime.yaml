@@ -16,3 +16,11 @@ inference_timeout: 30s
 # classification_target: unix:///tmp/invisiscan-classification.sock
 # segmentation_target: unix:///tmp/invisiscan-segmentation.sock
 post_track_timeout: 90s
+# 室内识别沿用旧版两轮相似度和最低质量边界。开启前配置三条 RPC 和模板桶。
+face_recognition_enabled: false
+# face_alignment_target: unix:///tmp/invisiscan-align.sock
+# face_embedding_target: unix:///tmp/invisiscan-face-embed.sock
+# face_quality_target: unix:///tmp/invisiscan-face-quality.sock
+# face_template_bucket: invisiscan-templates
+# face_s3_endpoint: https://s3.example.com
+# face_s3_path_style: false

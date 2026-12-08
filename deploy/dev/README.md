@@ -336,6 +336,29 @@ AWS_ACCESS_KEY_ID=integration AWS_SECRET_ACCESS_KEY=integration AWS_DEFAULT_REGI
   --embedding unix:///tmp/invisiscan-face-embed.sock
 ```
 
+### 室内轨迹识别
+
+真实拉流配置启用 `face_recognition_enabled: true` 后，A 的后处理 worker 会认领有本地数据库记录的 `classified` 室内轨迹。先启动三个独立的人脸服务，填写 `face_alignment_target`、`face_embedding_target`、`face_quality_target` 和 `face_template_bucket`。对象桶沿用标准 AWS SDK 凭证链与 `AWS_REGION`，兼容对象存储可设置 `face_s3_endpoint` 和 `face_s3_path_style`。同一个 `face_model` 需要和特征服务返回的模型名、A 已准备好的模板特征一致。
+
+默认 `match_threshold` 为 `0.35`，`enroll_threshold` 为 `0.349`，`enroll_min_quality` 为 `0.15`。首轮严格大于阈值才命中，二轮到达阈值即命中，未命中时质量达标且二轮特征有效才登记。对齐图保存在 A 本地 `tracks/{track_uuid}/face/`，陌生人注册才把第二轮的最佳图原样写入模板桶。
+
+```bash
+go run -tags libavcodec ./go/cmd/pipeline -live -config config/realtime.yaml
+INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline \
+  -run 'TestFaceEnrollmentObjectRetry|TestFaceRecognition(Worker|Templates)Postgres' -count=1 -v
+```
+
+真实推理复测使用已经验证可评分的本机人脸 JPEG 作为分割阶段的输入，自动创建隔离 PostgreSQL 与测试对象端点。保持三个人脸服务处于运行状态，通过下列命令核对真实的质量分、登记结果和向量维度：
+
+```bash
+INVISISCAN_TESTCONTAINERS=1 \
+  INVISISCAN_FACE_TEST_ALIGNMENT=unix:///tmp/invisiscan-align.sock \
+  INVISISCAN_FACE_TEST_EMBEDDING=unix:///tmp/invisiscan-face-embed.sock \
+  INVISISCAN_FACE_TEST_QUALITY=unix:///tmp/invisiscan-face-quality.sock \
+  INVISISCAN_FACE_TEST_IMAGE="$FACE_TEST_IMAGE" \
+  go test ./go/internal/pipeline -run '^TestFaceRecognitionRealServices$' -count=1 -v
+```
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。

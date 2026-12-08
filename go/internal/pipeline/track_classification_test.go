@@ -260,7 +260,7 @@ func TestTrackClassificationRealServices(t *testing.T) {
 	short := seedClassificationTrack(t, ctx, s, cameraID, root, 4, nil, nil)
 	cfg := scriptedConfig(dsn, cameraID, root, 20)
 	cfg.ClassificationTarget, cfg.SegmentationTarget, cfg.PostTrackTimeout = classifier, segmenter, 30*time.Second
-	options, closeServices, err := configuredPostTrack(cfg)
+	options, closeServices, err := configuredPostTrack(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

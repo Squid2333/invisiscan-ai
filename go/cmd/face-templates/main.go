@@ -18,9 +18,6 @@ import (
 	"github.com/Squid2333/invisiscan-ai/go/internal/blob"
 	"github.com/Squid2333/invisiscan-ai/go/internal/pipeline"
 	"github.com/Squid2333/invisiscan-ai/go/internal/store/db"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -73,19 +70,10 @@ func run(ctx context.Context, worker pipeline.FaceTemplateWorker, dsn, align, em
 	if err := pool.Ping(startup); err != nil {
 		return fmt.Errorf("连接主机 A 数据库: %w", err)
 	}
-	awsConfig, err := awsconfig.LoadDefaultConfig(startup, awsconfig.WithRetryMaxAttempts(1))
+	objects, err := blob.OpenS3(startup, bucket, endpoint, pathStyle)
 	if err != nil {
-		return fmt.Errorf("载入对象存储凭证配置: %w", err)
+		return err
 	}
-	if awsConfig.Region == "" {
-		return fmt.Errorf("请设置对象存储的 AWS_REGION")
-	}
-	client := s3.NewFromConfig(awsConfig, func(options *s3.Options) {
-		if endpoint != "" {
-			options.BaseEndpoint = aws.String(endpoint)
-		}
-		options.UsePathStyle = pathStyle
-	})
 	alignConn, err := pipeline.NewPerceptionConnection(align, worker.MaxBytes)
 	if err != nil {
 		return fmt.Errorf("创建对齐服务连接: %w", err)
@@ -97,7 +85,7 @@ func run(ctx context.Context, worker pipeline.FaceTemplateWorker, dsn, align, em
 	}
 	defer embedConn.Close()
 	worker.Queries = db.New(pool)
-	worker.Objects = blob.S3{Client: client, Bucket: bucket}
+	worker.Objects = objects
 	worker.Alignment = pb.NewFaceAlignmentServiceClient(alignConn)
 	worker.Embedding = pb.NewFaceEmbeddingServiceClient(embedConn)
 	logger.Info("开始轮询人脸模板", "model", worker.Model)
