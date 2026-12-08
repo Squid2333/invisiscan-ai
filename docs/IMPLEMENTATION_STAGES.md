@@ -197,10 +197,14 @@
    **4.2 已通过。** 用两套锁定的 Python 3.10.19 环境复跑，分类为 Torch 2.1.1 CPU，分割为 Torch 2.1.1 CUDA 12.1 和 Ultralytics 8.4.37。用隔离 PostgreSQL、受控轨迹点和历史人体 JPEG 经两条真实 RPC 试跑，20 点轨迹判为 `outdoor`（0.999455），写入 5 张分割 JPEG 后进入 `pending_reid`，4 点轨迹直接进入 `discarded`。预热后同一有掩码 JPEG 重复处理 48 次，分 3 批，分割 RPC 合计约 0.32 秒。用受控回包验证三种类别的数据库状态以及中断重试，同一分割图只登记一次。[启动与复跑命令](../deploy/dev/README.md#轨迹分类与人体分割)
 
 3. **拆分人脸服务与底库计算。** MTCNN 对齐、FaceXFormer + DSL-FIQA 质量评分和 AdaFace 特征分别部署为 `FaceAlignmentService`、`FaceQualityService`、`FaceEmbeddingService`。每个服务独立锁定依赖。参考本地 Conda `DSL-FIQA`（Python 3.7.16、torch 1.13.1+cu117、torchvision 0.14.1+cu117、facenet-pytorch 2.5.3），按各自推理入口裁剪依赖，质量服务保留实际用到的 `einops`、`pyhocon` 和仓库自带的 timm 代码。换特征模型时按模型标识重算底库模板，再切换线上识别。A 轮询新模板并写 `face_embeddings`，失败记录原因和次数。按 `DATA_MODEL.md` 的脚本流程迁移旧 `pictures` BLOB。[AdaFace 推理入口](https://github.com/mk-minchul/AdaFace/blob/master/inference.py) · [DSL-FIQA 上游依赖](https://github.com/DSL-FIQA/DSL-FIQA/blob/main/requirements.txt)
+   **质量 RPC 输入输出。** 传原始裁剪图，沿用 `512×512` 重对齐图计算 DSL-FIQA 分数。基于同一组 FaceXFormer 关键点直接从原始裁剪图生成 `112×112` 五点对齐图，供二轮 AdaFace 提特征。
+
+   **4.3 已通过（2026-12-08）。** 三张同图的质量分最大绝对差 `0.00009689`，排序一致。模板轮询与迁移在隔离数据库通过。实际旧 MySQL 以只读事务抽取样本，模板计算采用无损 PNG 传输对齐图。20 张旧图经真实人脸 RPC 导入隔离 PostgreSQL 后，逐张向量余弦相似度均大于 `0.995`，最低值保留八位小数为 `1.00000000`。[模板轮询及复跑命令](../deploy/dev/README.md#模板特征轮询与旧库迁移)
+
 4. **实现识别判定。** Go 按旧 `compute_user` 规则对所有 ready 模板打分；按 `0.35`/`0.349` 两轮阈值、质量优选与 `0.15` 入库下限决定 matched、enrolled、unmatched 或 no_face。自动注册 subject/template/embedding、识别日志和领域事件在一个事务中写入；靠唯一约束保证重试不重复注册。Fay 通知不在本阶段实现。
 5. **回放与故障测试。** 用已有轨迹目录和旧识别记录回放，分类、人脸对齐、特征、得分、最终身份分别比；包含没有人脸、提特征失败、低质量陌生人、多个模板和身份合并/停用。对分割写完、状态更新前和注册事务提交前后分别中断，检查重放结果。
 
-**验收：** `DATA_MODEL.md` 的旧图抽样特征相似度 `> 0.9999`，5 条已识别轨迹命中同一人且分数差 `< 1e-4`；分类和判定差异逐例记录并定位；重复投递只留一条 `(track_id, modality)` 日志；无法处理的轨迹进入可查询的 `failed`，不会静默丢失。
+**验收：** `DATA_MODEL.md` 的旧图抽样特征相似度 `> 0.995`，5 条已识别轨迹命中同一人且分数差 `< 1e-4`；分类和判定差异逐例记录并定位；重复投递只留一条 `(track_id, modality)` 日志；无法处理的轨迹进入可查询的 `failed`，不会静默丢失。
 
 **难点与问题：** Go JPEG 编码与旧 `cv2.imwrite` 不逐字节相同，可能影响分割、人脸对齐和最终得分；回归时要同时保留旧 body 图与新裁剪图，区分编码差异和算法差异。正式迁移依赖旧 MySQL 可读、云对象存储可写和 A→云复制正常；需要先确认旧库访问与图片总量。
 

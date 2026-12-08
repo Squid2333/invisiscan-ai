@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package invisiscan.v1;
+
+import "invisiscan/v1/face.proto";
+
+option go_package = "github.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1";
+
+// FaceAlignmentService 对一批图片逐张对齐。
+service FaceAlignmentService {
+  rpc AlignFaces(AlignFacesRequest) returns (AlignFacesResponse);
+}
+
+// FaceQualityService 对人脸重新对齐并评估质量。
+service FaceQualityService {
+  rpc AssessQuality(AssessQualityRequest) returns (AssessQualityResponse);
+}
+
+// FaceEmbeddingService 从已对齐人脸提取特征。
+service FaceEmbeddingService {
+  rpc EmbedFaces(EmbedFacesRequest) returns (EmbedFacesResponse);
+}

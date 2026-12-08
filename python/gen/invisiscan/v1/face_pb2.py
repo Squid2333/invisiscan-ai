@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from invisiscan.v1 import common_pb2 as invisiscan_dot_v1_dot_common__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x18invisiscan/v1/face.proto\x12\rinvisiscan.v1\x1a\x1ainvisiscan/v1/common.proto\"A\n\x11\x41lignFacesRequest\x12,\n\x06images\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.ImageR\x06images\"F\n\x12\x41lignFacesResponse\x12\x30\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x1a.invisiscan.v1.AlignedFaceR\x05\x66\x61\x63\x65s\"O\n\x0b\x41lignedFace\x12\x14\n\x05\x66ound\x18\x01 \x01(\x08R\x05\x66ound\x12*\n\x05image\x18\x02 \x01(\x0b\x32\x14.invisiscan.v1.ImageR\x05image\"?\n\x11\x45mbedFacesRequest\x12*\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.ImageR\x05\x66\x61\x63\x65s\"h\n\x12\x45mbedFacesResponse\x12<\n\nembeddings\x18\x01 \x03(\x0b\x32\x1c.invisiscan.v1.FaceEmbeddingR\nembeddings\x12\x14\n\x05model\x18\x02 \x01(\tR\x05model\"K\n\rFaceEmbedding\x12\x0e\n\x02ok\x18\x01 \x01(\x08R\x02ok\x12\x16\n\x06vector\x18\x02 \x03(\x02R\x06vector\x12\x12\n\x04norm\x18\x03 \x01(\x02R\x04norm\"B\n\x14\x41ssessQualityRequest\x12*\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.ImageR\x05\x66\x61\x63\x65s\"O\n\x15\x41ssessQualityResponse\x12\x36\n\x07results\x18\x01 \x03(\x0b\x32\x1c.invisiscan.v1.QualityResultR\x07results\"~\n\rQualityResult\x12\x1f\n\x0binput_index\x18\x01 \x01(\x05R\ninputIndex\x12\x18\n\x07quality\x18\x02 \x01(\x02R\x07quality\x12\x32\n\trealigned\x18\x03 \x01(\x0b\x32\x14.invisiscan.v1.ImageR\trealigned2\x8f\x02\n\x0b\x46\x61\x63\x65Service\x12Q\n\nAlignFaces\x12 .invisiscan.v1.AlignFacesRequest\x1a!.invisiscan.v1.AlignFacesResponse\x12Q\n\nEmbedFaces\x12 .invisiscan.v1.EmbedFacesRequest\x1a!.invisiscan.v1.EmbedFacesResponse\x12Z\n\rAssessQuality\x12#.invisiscan.v1.AssessQualityRequest\x1a$.invisiscan.v1.AssessQualityResponseBFZDgithub.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x18invisiscan/v1/face.proto\x12\rinvisiscan.v1\x1a\x1ainvisiscan/v1/common.proto\"K\n\x11\x41lignFacesRequest\x12$\n\x06images\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.Image\x12\x10\n\x08lossless\x18\x02 \x01(\x08\"?\n\x12\x41lignFacesResponse\x12)\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x1a.invisiscan.v1.AlignedFace\"A\n\x0b\x41lignedFace\x12\r\n\x05\x66ound\x18\x01 \x01(\x08\x12#\n\x05image\x18\x02 \x01(\x0b\x32\x14.invisiscan.v1.Image\"8\n\x11\x45mbedFacesRequest\x12#\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.Image\"U\n\x12\x45mbedFacesResponse\x12\x30\n\nembeddings\x18\x01 \x03(\x0b\x32\x1c.invisiscan.v1.FaceEmbedding\x12\r\n\x05model\x18\x02 \x01(\t\"9\n\rFaceEmbedding\x12\n\n\x02ok\x18\x01 \x01(\x08\x12\x0e\n\x06vector\x18\x02 \x03(\x02\x12\x0c\n\x04norm\x18\x03 \x01(\x02\";\n\x14\x41ssessQualityRequest\x12#\n\x05\x66\x61\x63\x65s\x18\x01 \x03(\x0b\x32\x14.invisiscan.v1.Image\"F\n\x15\x41ssessQualityResponse\x12-\n\x07results\x18\x01 \x03(\x0b\x32\x1c.invisiscan.v1.QualityResult\"^\n\rQualityResult\x12\x13\n\x0binput_index\x18\x01 \x01(\x05\x12\x0f\n\x07quality\x18\x02 \x01(\x02\x12\'\n\trealigned\x18\x03 \x01(\x0b\x32\x14.invisiscan.v1.Image2\x8f\x02\n\x0b\x46\x61\x63\x65Service\x12Q\n\nAlignFaces\x12 .invisiscan.v1.AlignFacesRequest\x1a!.invisiscan.v1.AlignFacesResponse\x12Q\n\nEmbedFaces\x12 .invisiscan.v1.EmbedFacesRequest\x1a!.invisiscan.v1.EmbedFacesResponse\x12Z\n\rAssessQuality\x12#.invisiscan.v1.AssessQualityRequest\x1a$.invisiscan.v1.AssessQualityResponseBFZDgithub.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -34,23 +34,23 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'ZDgithub.com/Squid2333/invisiscan-ai/gen/go/invisiscan/v1;invisiscanv1'
   _globals['_ALIGNFACESREQUEST']._serialized_start=71
-  _globals['_ALIGNFACESREQUEST']._serialized_end=136
-  _globals['_ALIGNFACESRESPONSE']._serialized_start=138
-  _globals['_ALIGNFACESRESPONSE']._serialized_end=208
-  _globals['_ALIGNEDFACE']._serialized_start=210
-  _globals['_ALIGNEDFACE']._serialized_end=289
-  _globals['_EMBEDFACESREQUEST']._serialized_start=291
-  _globals['_EMBEDFACESREQUEST']._serialized_end=354
-  _globals['_EMBEDFACESRESPONSE']._serialized_start=356
-  _globals['_EMBEDFACESRESPONSE']._serialized_end=460
-  _globals['_FACEEMBEDDING']._serialized_start=462
-  _globals['_FACEEMBEDDING']._serialized_end=537
-  _globals['_ASSESSQUALITYREQUEST']._serialized_start=539
-  _globals['_ASSESSQUALITYREQUEST']._serialized_end=605
-  _globals['_ASSESSQUALITYRESPONSE']._serialized_start=607
-  _globals['_ASSESSQUALITYRESPONSE']._serialized_end=686
-  _globals['_QUALITYRESULT']._serialized_start=688
-  _globals['_QUALITYRESULT']._serialized_end=814
-  _globals['_FACESERVICE']._serialized_start=817
-  _globals['_FACESERVICE']._serialized_end=1088
+  _globals['_ALIGNFACESREQUEST']._serialized_end=146
+  _globals['_ALIGNFACESRESPONSE']._serialized_start=148
+  _globals['_ALIGNFACESRESPONSE']._serialized_end=211
+  _globals['_ALIGNEDFACE']._serialized_start=213
+  _globals['_ALIGNEDFACE']._serialized_end=278
+  _globals['_EMBEDFACESREQUEST']._serialized_start=280
+  _globals['_EMBEDFACESREQUEST']._serialized_end=336
+  _globals['_EMBEDFACESRESPONSE']._serialized_start=338
+  _globals['_EMBEDFACESRESPONSE']._serialized_end=423
+  _globals['_FACEEMBEDDING']._serialized_start=425
+  _globals['_FACEEMBEDDING']._serialized_end=482
+  _globals['_ASSESSQUALITYREQUEST']._serialized_start=484
+  _globals['_ASSESSQUALITYREQUEST']._serialized_end=543
+  _globals['_ASSESSQUALITYRESPONSE']._serialized_start=545
+  _globals['_ASSESSQUALITYRESPONSE']._serialized_end=615
+  _globals['_QUALITYRESULT']._serialized_start=617
+  _globals['_QUALITYRESULT']._serialized_end=711
+  _globals['_FACESERVICE']._serialized_start=714
+  _globals['_FACESERVICE']._serialized_end=985
 # @@protoc_insertion_point(module_scope)

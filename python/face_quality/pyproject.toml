@@ -1,0 +1,30 @@
+[project]
+name = "invisiscan-face-quality"
+version = "0.1.0"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "einops==0.8.1",
+    "facenet-pytorch==2.5.3",
+    "grpcio==1.74.0",
+    "numpy==1.25.2",
+    "opencv-python-headless==4.11.0.86",
+    "packaging",
+    "pillow==10.4.0",
+    "protobuf==6.31.1",
+    "pyhocon==0.3.61",
+    "torch==2.1.1+cu121",
+    "torchvision==0.16.1+cu121",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu121" }
+torchvision = { index = "pytorch-cu121" }
+
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true

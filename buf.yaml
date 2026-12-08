@@ -9,6 +9,8 @@ lint:
     RPC_REQUEST_RESPONSE_UNIQUE:
       - proto/invisiscan/v1/perception.proto
       - proto/invisiscan/v1/post_track.proto
+      - proto/invisiscan/v1/face.proto
+      - proto/invisiscan/v1/face_inference.proto
 breaking:
   use:
     - FILE

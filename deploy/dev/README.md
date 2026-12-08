@@ -212,6 +212,130 @@ INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline \
   -run '^TestTrackClassification(Postgres|RealServices)$' -count=1 -v
 ```
 
+### 人脸对齐、质量与特征服务
+
+权重从旧 AdaFace 项目的本地归档恢复。将 `MTCNN_WEIGHTS_DIR` 设为包含 `pnet.npy`、`rnet.npy` 和 `onet.npy` 的目录，将 `ADAFACE_CHECKPOINT_DIR` 设为包含 `adaface_ir50_ms1mv2.ckpt` 的目录。在仓库根目录检查原文件：
+
+```bash
+root=$PWD
+(cd "$MTCNN_WEIGHTS_DIR" && sha256sum -c "$root/python/face_alignment_service/weights.sha256")
+(cd "$ADAFACE_CHECKPOINT_DIR" && sha256sum -c "$root/python/face_embedding/weights.sha256")
+```
+
+原 AdaFace 检查点包含 PyTorch Lightning 的训练状态。在旧环境中一次性提取旧推理入口使用的模型张量，目标文件需由本次命令新建：
+
+```bash
+conda run -n DSL-FIQA python python/face_embedding/extract_weights.py \
+  "$ADAFACE_CHECKPOINT_DIR/adaface_ir50_ms1mv2.ckpt" "$ADAFACE_INFERENCE_WEIGHTS"
+```
+
+分别在两个终端启动服务。两个环境都使用 Python 3.10 和 CPU 版 Torch。
+
+```bash
+PYTHONPATH=python:python/gen:legacy/AdaFace-master OMP_NUM_THREADS=2 \
+  uv run --project python/face_alignment_service --locked --no-dev \
+  python python/face_alignment_service/server.py --listen unix:/tmp/invisiscan-align.sock \
+  --weights "$MTCNN_WEIGHTS_DIR"
+```
+
+```bash
+PYTHONPATH=python:python/gen:legacy/AdaFace-master OMP_NUM_THREADS=2 \
+  uv run --project python/face_embedding --locked --no-dev \
+  python python/face_embedding/server.py --listen unix:/tmp/invisiscan-face-embed.sock \
+  --weights "$ADAFACE_INFERENCE_WEIGHTS"
+```
+
+旧样本对照用私有临时目录。将 `OLD_FACE_JPEG_DIR` 指向至少有 20 张可提取特征旧图的目录，两条服务保持运行：
+
+```bash
+export ADAFACE_MODEL_PATH="$ADAFACE_CHECKPOINT_DIR/adaface_ir50_ms1mv2.ckpt"
+ref_dir=$(mktemp -d)
+PYTHONPATH=legacy/AdaFace-master ADAFACE_DEVICE=cpu OMP_NUM_THREADS=2 \
+  conda run -n DSL-FIQA python python/tools/verify_face_rpc.py reference \
+  --images "$OLD_FACE_JPEG_DIR" --mtcnn-weights "$MTCNN_WEIGHTS_DIR" --reference "$ref_dir/reference.json"
+PYTHONPATH=python:python/gen uv run --project python/face_embedding --locked --no-dev \
+  python python/tools/verify_face_rpc.py verify --images "$OLD_FACE_JPEG_DIR" \
+  --reference "$ref_dir/reference.json" --alignment unix:///tmp/invisiscan-align.sock \
+  --embedding unix:///tmp/invisiscan-face-embed.sock
+```
+
+验收逐张比较旧版直接提取的特征和新 JPEG RPC 链路的特征，要求余弦相似度大于 `0.995`。临时参考文件包含对齐像素和特征，保留在本机且用后清理。
+
+质量服务使用独立的 Python 3.10、Torch 2.1.1 和 CUDA 12.1 环境。将 `FACE_QUALITY_WEIGHTS_DIR` 指向旧 DSL-FIQA 权重归档根目录，其中包含 `ckpt/custom/{DE,IQA}.pt` 和 `landmark_detection/ckpts/model.pt`。评分配置沿用仓库内的旧版 `config.conf`。检查源文件后，将 FaceXFormer 的模型张量提取到新的 `FACE_QUALITY_LANDMARK_WEIGHTS` 文件：
+
+```bash
+root=$PWD
+quality_config="$root/legacy/AdaFace-master/DSLFIQA/config.conf"
+(cd "$FACE_QUALITY_WEIGHTS_DIR" && sha256sum -c "$root/python/face_quality/weights.sha256")
+(cd "$(dirname "$quality_config")" && sha256sum -c "$root/python/face_quality/config.sha256")
+conda run -n DSL-FIQA python python/face_quality/extract_weights.py \
+  "$FACE_QUALITY_WEIGHTS_DIR/landmark_detection/ckpts/model.pt" "$FACE_QUALITY_LANDMARK_WEIGHTS"
+```
+
+```bash
+PYTHONPATH=python:python/gen:legacy/AdaFace-master OMP_NUM_THREADS=2 \
+  uv run --project python/face_quality --locked --no-dev \
+  python python/face_quality/server.py --listen unix:/tmp/invisiscan-face-quality.sock \
+  --weights "$FACE_QUALITY_WEIGHTS_DIR" --landmark-weights "$FACE_QUALITY_LANDMARK_WEIGHTS" \
+  --config "$quality_config"
+```
+
+质量回归向旧评分入口与新 RPC 提供同一批原始 JPEG。保持质量和特征服务运行，核对分数和排序，并将质量 RPC 返回的 `112×112` JPEG 送入 AdaFace。使用上面创建的私有参考目录：
+
+```bash
+export ADAFACE_LANDMARK_MODEL_PATH="$FACE_QUALITY_WEIGHTS_DIR/landmark_detection/ckpts/model.pt"
+export DSLFIQA_DE_PATH="$FACE_QUALITY_WEIGHTS_DIR/ckpt/custom/DE.pt"
+export DSLFIQA_IQA_PATH="$FACE_QUALITY_WEIGHTS_DIR/ckpt/custom/IQA.pt"
+PYTHONPATH=legacy/AdaFace-master ADAFACE_DEVICE=cuda:0 OMP_NUM_THREADS=2 \
+  conda run -n DSL-FIQA python python/tools/verify_face_quality_rpc.py reference \
+  --images "$OLD_FACE_JPEG_DIR" --reference "$ref_dir/quality.json"
+PYTHONPATH=python:python/gen uv run --project python/face_embedding --locked --no-dev \
+  python python/tools/verify_face_quality_rpc.py verify \
+  --images "$OLD_FACE_JPEG_DIR" --reference "$ref_dir/quality.json"
+```
+
+### 模板特征轮询与旧库迁移
+
+主机 A 的 `INVISISCAN_DATABASE_URL` 指向本地 PostgreSQL。对象桶使用标准 AWS SDK 凭证链，凭证通过部署环境注入，`AWS_REGION` 设为桶所在区域。保持人脸对齐和特征服务运行，部署的对齐服务须支持 `lossless`。轮询和迁移都使用该选项传输无损 PNG 对齐图。以下命令独立启动每 5 秒检查新模板的进程，默认连续失败 3 次后停止重试。切换 `-model` 时应让特征端点返回对应的模型标识。
+
+```bash
+go run ./go/cmd/face-templates -bucket "$FACE_TEMPLATE_BUCKET" -s3-endpoint "$FACE_S3_ENDPOINT"
+INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline -run '^TestFaceTemplatesPostgres$' -count=1 -v
+```
+
+旧库迁移用只有 `SELECT` 权限的 MySQL 用户。设置 `LEGACY_MYSQL_HOST`、`LEGACY_MYSQL_USER`、`LEGACY_MYSQL_PASSWORD`，按需设 `LEGACY_MYSQL_PORT`（默认 `3306`）和 `LEGACY_MYSQL_DATABASE`（默认 `laboratory`）。确认 A 已执行 `migrations/site/a/10_id_sequences.sql`。`--after-id` 和 `--limit` 可用来分批导入。兼容端点需要在路径中携带桶名时，向迁移和轮询分别加 `--s3-path-style` 或 `-s3-path-style`。
+
+```bash
+PYTHONPATH=python/gen uv run --project python/face_migration --locked --no-dev \
+  python python/tools/migrate_faces.py --bucket "$FACE_TEMPLATE_BUCKET" --s3-endpoint "$FACE_S3_ENDPOINT"
+```
+
+隔离回归需要一个新建的 `laboratory` 测试库（用 `TEST_MYSQL_ROOT_PASSWORD` 准备样本，然后以 `LEGACY_MYSQL_USER` 导入），以及已执行 `0001_init.sql`、`0003_contract_checks.sql`、A 侧 `10_id_sequences.sql` 的空 PostgreSQL。测试脚本会在本地启动模拟 S3 端点，并用对齐、特征两条真实 RPC 逐张核对 PostgreSQL 中的 20 条向量。MySQL、PostgreSQL 和参考文件均使用本机隔离数据。
+
+```bash
+AWS_ACCESS_KEY_ID=integration AWS_SECRET_ACCESS_KEY=integration AWS_DEFAULT_REGION=us-east-1 \
+  PYTHONPATH=python/gen uv run --project python/face_migration --locked --no-dev \
+  python python/tools/verify_face_migration.py --images "$OLD_FACE_JPEG_DIR" \
+  --reference "$ref_dir/reference.json" --alignment unix:///tmp/invisiscan-align.sock \
+  --embedding unix:///tmp/invisiscan-face-embed.sock
+```
+
+实际旧库的抽样验收使用独立的私有快照。在已设置旧库连接变量的终端执行抽样。从快照中选出旧版能提取特征的 20 张，再用空的隔离 PostgreSQL 核对入库向量。最后一条命令只读本机快照，使用脚本启动的模拟对象桶。快照包含原图和身份字段，使用后清理。
+
+```bash
+ref_dir=$(mktemp -d)
+PYTHONPATH=python/gen uv run --project python/face_migration --locked --no-dev \
+  python python/tools/snapshot_legacy_faces.py --output "$ref_dir/sample" --count 32
+PYTHONPATH=legacy/AdaFace-master ADAFACE_DEVICE=cpu OMP_NUM_THREADS=2 \
+  conda run -n DSL-FIQA python python/tools/verify_face_rpc.py reference \
+  --images "$ref_dir/sample" --mtcnn-weights "$MTCNN_WEIGHTS_DIR" --reference "$ref_dir/reference.json"
+AWS_ACCESS_KEY_ID=integration AWS_SECRET_ACCESS_KEY=integration AWS_DEFAULT_REGION=us-east-1 \
+  PYTHONPATH=python/gen uv run --project python/face_migration --locked --no-dev \
+  python python/tools/verify_face_migration.py --snapshot --images "$ref_dir/sample" \
+  --reference "$ref_dir/reference.json" --alignment unix:///tmp/invisiscan-align.sock \
+  --embedding unix:///tmp/invisiscan-face-embed.sock
+```
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。

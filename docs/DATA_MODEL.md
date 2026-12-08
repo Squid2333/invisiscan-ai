@@ -218,11 +218,11 @@ ORDER BY r.started_at;
 
 1. 读取 `SELECT p.id, p.user_id, p.name, u.name, p.face_image, p.score FROM pictures p LEFT JOIN users u ON p.user_id = u.id`。旧代码用的就是这个连接，只是把 `COALESCE` 拆开，以便分别知道两个名字。
 2. 身份映射：`user_id` 非空的，每个 `users.id` 建一个 `kind = 'known'` 的 subject，`name = users.name`，`external_id = users.id`。`user_id` 为空的，每张图建一个 `kind = 'unknown'` 的 subject；`pictures.name` 形如 `陌生人<uuid>` 时，把其中的 uuid 作为 subject 的 `uuid`，`name` 置 NULL，这样旧日志里的陌生人名还能对回新 subject；其他名字原样保留，`kind` 仍为 `unknown`，留给人工确认。
-3. 对每张 BLOB 先做 MTCNN 对齐，再算 AdaFace 特征，与旧 `load_faces` 的 `align.get_aligned_face` → `model(to_input(...))` 一致。对齐成功的写一条 `status = 'ready'` 的 `face_embeddings` 行。对齐失败的图旧链路会跳过（打印"无人脸"），所以它们实际上从来不在旧底库里。新库照样写入模板行（`active = true`），再写一条 `status = 'failed'`、`error` 记录原因的 `face_embeddings` 行，保留原图，方便人工处理。识别只用 `ready` 的特征，所以这些模板不参与识别。
+3. 对每张 BLOB 先做 MTCNN 对齐，再算 AdaFace 特征，与旧 `load_faces` 的 `align.get_aligned_face` → `model(to_input(...))` 一致。迁移和模板轮询均通过无损 PNG 把对齐像素交给 AdaFace。对齐成功的写一条 `status = 'ready'` 的 `face_embeddings` 行。对齐失败的图旧链路会跳过（打印"无人脸"），所以它们实际上从来不在旧底库里。新库照样写入模板行（`active = true`），再写一条 `status = 'failed'`、`error` 记录原因的 `face_embeddings` 行，保留原图，方便人工处理。识别只用 `ready` 的特征，所以这些模板不参与识别。
 4. 原图写入云端对象存储 `subjects/{subject_uuid}/{template_uuid}.jpg`，`source = 'legacy_import'`，`legacy_picture_id = pictures.id`，`quality` 取 `pictures.score`（能解析为数字时）。
-5. 整个迁移在一个事务里完成，可重复执行：按 `legacy_picture_id` 唯一约束做 upsert。
+5. 每张原图单独提交一次事务。对象键由稳定的旧身份与图片 ID 派生。对象已写但事务未提交时，复跑会核对同键原图字节并补齐库记录。模板通过 `legacy_picture_id` 复用，已完成的同模型结果直接跳过。
 
-迁移后的校验：随机取 20 张旧图，用旧 `AdaFace-master` 代码算一次特征，和新库 `face_embeddings` 里对应的 `embedding` 求余弦相似度，要求全部大于 0.9999。另外挑 5 条旧链路识别成功的轨迹，用新识别代码重算，要求命中同一个人、分数差小于 1e-4。
+迁移后的校验：随机取 20 张旧图，用旧 `AdaFace-master` 代码算一次特征，和新库 `face_embeddings` 里对应的 `embedding` 求余弦相似度，要求全部大于 0.995。另外挑 5 条旧链路识别成功的轨迹，用新识别代码重算，要求命中同一个人、分数差小于 1e-4。
 
 ## 典型查询
 

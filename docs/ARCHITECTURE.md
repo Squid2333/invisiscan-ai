@@ -233,7 +233,8 @@ track ended
         没有任何人脸 → 写 decision='no_face' 的日志
         FaceEmbedding.EmbedFaces(faces) → Q[n×512]
         第一轮打分（见下）
-        score <= 0.35 → FaceQuality.AssessQuality(faces) → 取质量最高 1 张的重对齐图
+        score <= 0.35 → FaceQuality.AssessQuality(faces 对应的原始 seg 图)
+                      → 取质量最高 1 张的 112×112 重对齐图
                       → EmbedFaces → 第二轮打分
         仍 < 0.349   → 质量 >= 0.15 则注册 unknown subject + template
                       → decision = enrolled 或 unmatched

@@ -24,6 +24,8 @@ service FaceService {
 
 message AlignFacesRequest {
   repeated Image images = 1;
+  // 拆分后的对齐服务支持无损 PNG。底库计算开启，默认仍返回 JPEG。
+  bool lossless = 2;
 }
 
 message AlignFacesResponse {
@@ -34,7 +36,7 @@ message AlignFacesResponse {
 
 message AlignedFace {
   bool found = 1;
-  Image image = 2;   // 112×112 的 RGB 图像，编码为 JPEG。
+  Image image = 2;   // 112×112 RGB 图像，默认 JPEG，选择无损时为 PNG。
 }
 
 message EmbedFacesRequest {
