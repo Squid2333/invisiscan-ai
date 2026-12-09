@@ -359,6 +359,48 @@ INVISISCAN_TESTCONTAINERS=1 \
   go test ./go/internal/pipeline -run '^TestFaceRecognitionRealServices$' -count=1 -v
 ```
 
+### 轨迹后处理回放与中断测试
+
+将已有旧轨迹目录和只读导出的 `logs` JSON 准备在本机。日志保留 `id`、`location_id`、`camera_id`、`occurred_at`、`path`、`user_id`、`picture_id` 和 `score`。按实际来源设置旧相机、站点 ID。清单中的 `seq` 是旧人体裁剪按文件名排序后的序号，旧 TXT 的点序和人体图文件分别保留。逐点时间在测试库仅用于排序。
+
+```bash
+umask 077
+replay_dir=$(mktemp -d "$PWD/testdata/post-track-replay.XXXXXX")
+python python/tools/inventory_post_track_replay.py --root "$OLD_TRACK_OUTPUT" --logs "$OLD_LOGS_JSON" \
+  --camera-id "$OLD_CAMERA_ID" --location-id "$OLD_LOCATION_ID" --output "$replay_dir/manifest.json"
+```
+
+在本机准备同一批底库原图和 `templates.json`。每项包含相对 `file`、原文件 `sha256`、旧 `picture_id` 和字符串 `identity`。底库身份用旧用户主键或已验证的映射。旧版分类和分割用已有 YOLO 推理环境跑，旧人脸阶段用 `DSL-FIQA` 并配置上文记录的检查点环境变量。
+
+```bash
+uv run --project python/body_segmentation --locked --no-dev \
+  python python/tools/reference_post_track_replay.py classify-segment --manifest "$replay_dir/manifest.json" \
+  --sample "$REPLAY_SAMPLE" --output "$replay_dir/old"
+ADAFACE_DEVICE=cuda:0 conda run -n DSL-FIQA python python/tools/reference_post_track_replay.py recognize \
+  --manifest "$replay_dir/manifest.json" --sample "$REPLAY_SAMPLE" --output "$replay_dir/old" \
+  --templates "$REPLAY_TEMPLATES" --mtcnn-weights "$MTCNN_WEIGHTS_DIR"
+```
+
+保持分类、分割和三个人脸服务运行。新版回放从 `ended` 轨迹开始，通过现有后处理和五条真实 RPC 执行，报告包括原始回包和数据库终态。隔离库和模拟 S3 由测试启动。
+
+```bash
+INVISISCAN_TESTCONTAINERS=1 \
+  INVISISCAN_REPLAY_MANIFEST="$replay_dir/manifest.json" INVISISCAN_REPLAY_SAMPLE="$REPLAY_SAMPLE" \
+  INVISISCAN_REPLAY_TEMPLATES="$REPLAY_TEMPLATES" INVISISCAN_REPLAY_OUTPUT="$replay_dir/current.json" \
+  INVISISCAN_REPLAY_CLASSIFICATION=unix:///tmp/invisiscan-classification.sock \
+  INVISISCAN_REPLAY_SEGMENTATION=unix:///tmp/invisiscan-segmentation.sock \
+  INVISISCAN_REPLAY_ALIGNMENT=unix:///tmp/invisiscan-align.sock \
+  INVISISCAN_REPLAY_EMBEDDING=unix:///tmp/invisiscan-face-embed.sock \
+  INVISISCAN_REPLAY_QUALITY=unix:///tmp/invisiscan-face-quality.sock \
+  go test ./go/internal/pipeline -run '^TestPostTrackArchiveReplay$' -count=1 -v
+python python/tools/compare_post_track_replay.py --legacy "$replay_dir/old" --current "$replay_dir/current.json" \
+  --report "$replay_dir/comparison.json"
+INVISISCAN_TESTCONTAINERS=1 go test ./go/internal/pipeline \
+  -run '^Test(PostTrackCommitRestart|PostTrackReplayRecognitionBranches|FaceRecognitionWorkerPostgres)$' -count=1 -v
+```
+
+回放目录须留在 Git 忽略范围内。真人流补测应留同一段原始录像，保证两侧解码帧一致。检测到完整进出片段后，可用下节 `tools/replay_perception.py` 先核对两侧通过深度门限的帧，再选择可用于后处理的轨迹。
+
 ## 同帧回归
 
 在仓库根目录使用旧 `videoDepthAnything` Conda 环境。回放工具在同一套库版本下运行旧参考入口和新 gRPC 处理代码，避免把库版本变化混入算法对照。现场服务的独立环境仍由各自的锁文件定义。

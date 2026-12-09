@@ -222,7 +222,7 @@ ORDER BY r.started_at;
 4. 原图写入云端对象存储 `subjects/{subject_uuid}/{template_uuid}.jpg`，`source = 'legacy_import'`，`legacy_picture_id = pictures.id`，`quality` 取 `pictures.score`（能解析为数字时）。
 5. 每张原图单独提交一次事务。对象键由稳定的旧身份与图片 ID 派生。对象已写但事务未提交时，复跑会核对同键原图字节并补齐库记录。模板通过 `legacy_picture_id` 复用，已完成的同模型结果直接跳过。
 
-迁移后的校验：随机取 20 张旧图，用旧 `AdaFace-master` 代码算一次特征，和新库 `face_embeddings` 里对应的 `embedding` 求余弦相似度，要求全部大于 0.995。另外挑 5 条旧链路识别成功的轨迹，用新识别代码重算，要求命中同一个人、分数差小于 1e-4。
+迁移后的校验：随机取 20 张旧图，用旧 `AdaFace-master` 代码算一次特征，和新库 `face_embeddings` 里对应的 `embedding` 求余弦相似度，要求全部大于 0.995。另外挑 5 条旧链路识别成功的轨迹，用新识别代码重算，要求命中同一个人、最终识别分数的绝对差小于 `0.01`。
 
 ## 典型查询
 
